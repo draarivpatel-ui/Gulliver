@@ -85,6 +85,11 @@ postgres = ["psycopg[binary]>=3.1"]
 bigquery = ["google-cloud-bigquery>=3.20"]
 snowflake = ["snowflake-connector-python>=3.10"]
 clickhouse = ["clickhouse-connect>=0.8"]
+otel = [
+  "opentelemetry-api>=1.36",
+  "opentelemetry-sdk>=1.36",
+  "opentelemetry-exporter-otlp-proto-http>=1.36",
+]
 all = [
   "psycopg[binary]>=3.1",
   "google-cloud-bigquery>=3.20",

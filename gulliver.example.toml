@@ -81,6 +81,10 @@ max_output_rows = 200         # rows handed back to the agent as a preview
 channel = "cli"               # cli: a human runs `gulliver approve <receipt_id>`
                               # elicitation: the MCP client asks its user (falls back to cli if it cannot)
 
+# [telemetry]                   # needs: pip install "gulliver-mcp[otel]"; off by default
+# enabled = true                # uses only the standard OTEL_EXPORTER_OTLP_* environment variables
+# sql_text = false              # keep off: SQL can hold values, for example in a WHERE condition
+
 # [lint]                      # files mode of `gulliver lint` (CI, pre-commit)
 # disable = ["GV010"]
 # severity = { GV006 = "error" }

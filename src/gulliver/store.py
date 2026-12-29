@@ -15,7 +15,10 @@ import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .config import Settings
 
 APPROVAL_TTL = timedelta(hours=24)
 REHEARSAL_TTL = timedelta(hours=24)
@@ -41,8 +44,9 @@ def _mtime(path: Path) -> int:
 
 
 class Store:
-    def __init__(self, state_dir: Path):
+    def __init__(self, state_dir: Path, settings: Settings | None = None):
         self.root = Path(state_dir)
+        self.settings = settings
 
     # -- paths ---------------------------------------------------------------------
     @property
@@ -80,6 +84,14 @@ class Store:
         tmp.write_bytes(data)   # bytes, so the file is exactly what is hashed (text mode writes \r\n on Windows)
         os.replace(tmp, path)
         self._audit("receipt", rid, data)
+        telemetry = getattr(self.settings, "telemetry", None) if self.settings is not None else None
+        if telemetry is not None and getattr(telemetry, "enabled", False):
+            try:
+                from .telemetry import emit_receipt
+
+                emit_receipt(receipt, self.settings)
+            except Exception:
+                pass   # telemetry is observability only; receipt storage and the query result win
         return rid
 
     def _audit(self, kind: str, item_id: str, data: bytes, **extra: Any) -> None:

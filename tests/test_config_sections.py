@@ -9,6 +9,7 @@ from gulliver.review import Policy, load_policy
 
 CASES = [
     ("budget", "budget = {value}\n", load_settings, ["status"]),
+    ("telemetry", "telemetry = {value}\n", load_settings, ["status"]),
     ("connections", "connections = {value}\n", load_settings, ["status"]),
     ("connections.local", "[connections]\nlocal = {value}\n", load_settings, ["status"]),
     ("approval", "approval = {value}\n", load_settings, ["status"]),
@@ -56,20 +57,24 @@ def test_lint_reports_bad_section_with_explicit_dialect(state, tmp_path, capsys,
 
 def test_empty_and_inline_tables_keep_defaults(tmp_path):
     config = tmp_path / "valid.toml"
-    config.write_text('connections = {}\nbudget = {}\napproval = {}\nlint = {}\nreview = {}\n')
+    config.write_text('connections = {}\nbudget = {}\napproval = {}\nlint = {}\nreview = {}\ntelemetry = {}\n')
     assert load_settings(config).budget.max_query_usd == 1.0
     assert load_settings(config).approval_channel == "cli"
     assert load_lint_config(config).fail_on == "error"
     assert load_policy(config).runs_per_day == Policy().runs_per_day
+    assert load_settings(config).telemetry.enabled is False
 
 
 def test_inline_tables_keep_values_and_overrides(tmp_path):
     config = tmp_path / "valid.toml"
     config.write_text('connections = { local = { dsn = "duckdb://:memory:" } }\n'
                       'budget = { max_query_usd = 2.5 }\napproval = { channel = "cli" }\n'
-                      'lint = { fail_on = "warn" }\nreview = { runs_per_day = 2 }\n')
+                      'lint = { fail_on = "warn" }\nreview = { runs_per_day = 2 }\n'
+                      'telemetry = { enabled = true, sql_text = false }\n')
     settings = load_settings(config, budget_overrides={"max_query_usd": 3.0})
     assert settings.connection("local").params["path"] == ":memory:"
     assert settings.budget.max_query_usd == 3.0
     assert load_lint_config(config).fail_on == "warn"
     assert load_policy(config, {"runs_per_day": 4}).runs_per_day == 4
+    assert settings.telemetry.enabled is True
+    assert settings.telemetry.sql_text is False

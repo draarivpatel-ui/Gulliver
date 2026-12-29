@@ -191,7 +191,7 @@ def check(settings: Settings, engine: Engine, sql: str, *, connection: str, sql_
          {"status": "block" | "needs_approval", "next_step": ..., "extra": {...}}
     When `receipt` is given and the answer is not ok, that receipt is saved under receipt_id."""
     budget = settings.budget
-    store = Store(settings.state_dir)
+    store = Store(settings.state_dir, settings)
     ident = current()
     now = now_utc()
     entries = read_ledger(store)

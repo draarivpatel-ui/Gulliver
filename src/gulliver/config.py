@@ -35,7 +35,7 @@ class ConfigError(ValueError):
 # top-level keys of gulliver.toml; [lint] is read in lint_files.py and [review] in review.py
 KNOWN_TOP_LEVEL = frozenset(
     {"connections", "default_connection", "budget", "approval", "state_dir", "lint", "review", "checks", "policy",
-     "queries"}
+     "queries", "telemetry"}
 )
 
 
@@ -146,6 +146,27 @@ def _coerce(cls: type, key: str, value: Any) -> Any:
 
 
 @dataclass(frozen=True)
+class Telemetry:
+    """OpenTelemetry export of receipts. Off unless a human turns it on."""
+
+    enabled: bool = False
+    sql_text: bool = False
+
+    @classmethod
+    def from_mapping(cls, data: dict[str, Any]) -> Telemetry:
+        known = {f.name for f in fields(cls)}
+        unknown = set(data) - known
+        if unknown:
+            raise ConfigError(f"Unknown telemetry keys: {', '.join(sorted(unknown))}")
+        values = {}
+        for key, value in data.items():
+            if not isinstance(value, bool):
+                raise ConfigError(f"Telemetry value {key}={value!r} must be true or false")
+            values[key] = value
+        return cls(**values)
+
+
+@dataclass(frozen=True)
 class Connection:
     """One named data source. `params` holds engine-specific settings."""
 
@@ -170,6 +191,7 @@ class Settings:
     approval_channel: str = "cli"   # [approval] channel: "cli" (default) or "elicitation" (MCP client asks the human)
     checks: dict[str, CheckConfig] = field(default_factory=dict)
     queries: dict[str, Any] = field(default_factory=dict)   # [queries.<name>]: named, parameterized queries (queries.py)
+    telemetry: Telemetry = field(default_factory=Telemetry)
 
     def connection(self, name: str | None = None) -> Connection:
         key = name or self.default_connection
@@ -410,7 +432,7 @@ def load_settings(
 
     return Settings(connections=connections, default_connection=default, budget=budget, state_dir=state_dir,
                     approval_channel=_approval_channel(table_section(data, "approval")), checks=checks,
-                    queries=queries)
+                    queries=queries, telemetry=Telemetry.from_mapping(table_section(data, "telemetry")))
 
 
 APPROVAL_CHANNELS = ("cli", "elicitation")

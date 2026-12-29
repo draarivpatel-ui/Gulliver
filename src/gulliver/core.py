@@ -107,7 +107,7 @@ def _table_infos(engine: Engine, statement: Statement) -> tuple[dict[str, TableI
 
 
 def _store(settings: Settings) -> Store:
-    return Store(settings.state_dir)
+    return Store(settings.state_dir, settings)
 
 
 def _runaway():

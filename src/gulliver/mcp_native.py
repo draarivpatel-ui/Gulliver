@@ -450,7 +450,7 @@ def run_with_approval(settings: Any, sql: str, connection: str | None = None, ma
         first["next_step"] = (f"The human did not approve this run in the client ({request['answer']}). Do not retry "
                               "the same SQL. Make it cheaper (narrow the filter, select fewer columns) or ask the human; "
                               f"they can still approve with `gulliver approve {rid}`.")
-    Store(settings.state_dir).save_receipt(first)
+    Store(settings.state_dir, settings).save_receipt(first)
     return first
 
 
