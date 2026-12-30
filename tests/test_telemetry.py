@@ -38,7 +38,6 @@ ALLOWED_ATTRIBUTES = {
     "gulliver.status",
     "gulliver.connection",
     "gulliver.receipt.id",
-    "gulliver.sql.fingerprint",
     "gulliver.agent",
     "gulliver.estimate.bytes",
     "gulliver.estimate.cost_usd",
@@ -158,6 +157,7 @@ def test_attributes_are_fixed_and_actual_cost_comes_from_the_receipt(tmp_path, m
     assert attrs["gulliver.lint.rules"] == ["GV001", "GV020"]
     assert "db.query.text" not in attrs
     assert secret not in json.dumps(attrs)
+    assert receipt["sql_hash"] not in json.dumps(attrs)   # a hash of the SQL can confirm a guess about its values
     assert not any(key in attrs for key in ("error", "preview", "parameters", "dsn"))
 
     pg_attrs = span_attributes({**receipt, "connection": "pg", "engine": "postgres"}, settings)

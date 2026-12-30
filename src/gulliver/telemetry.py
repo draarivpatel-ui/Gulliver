@@ -20,7 +20,7 @@ SEMCONV_SCHEMA_URL = "https://opentelemetry.io/schemas/1.46.0"   # database conv
 MAX_SQL_TEXT_CHARS = 4096
 _TIMEOUT_KEYS = ("OTEL_EXPORTER_OTLP_TRACES_TIMEOUT", "OTEL_EXPORTER_OTLP_TIMEOUT")
 _DIRECT = {"gulliver.action": "action", "gulliver.status": "status", "gulliver.connection": "connection",
-           "gulliver.receipt.id": "receipt_id", "gulliver.sql.fingerprint": "sql_hash"}
+           "gulliver.receipt.id": "receipt_id"}
 _ACTUAL = {"gulliver.actual.bytes": "bytes", "gulliver.actual.cost_usd": "cost_usd"}
 _ESTIMATE = {"gulliver.estimate.bytes": "bytes", "gulliver.estimate.cost_usd": "cost_usd"}
 
