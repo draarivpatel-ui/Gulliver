@@ -524,9 +524,17 @@ def join_sql(scope: _Scope, jn: _Join, near_is_prior: bool, root_with: Any, dial
         conds += [q(c) for c in edge.cross] + [q(c) for c in scope.sources[alias].filters]
         kind = "LEFT JOIN" if _preserved(edge, hangs_from == edge.prior) else "JOIN"
         beyond += f" {kind} {q(scope.sources[alias].node)} ON {' AND '.join(f'({c})' for c in conds)}"
-    not_null = [f"{i} IS NOT NULL" for i in ids]
+    key_ids = {q(node) for node in near_cols}
+    not_null = [f"{i} IS NOT NULL" for i in ids if i in key_ids]
     named = ", ".join(f"{i} AS gv_i{n}" for n, i in enumerate(ids))
-    same = " AND ".join(f"gv_match.gv_i{n} = gv_near.gv_i{n}" for n in range(len(ids)))
+    same_parts = []
+    for n, text in enumerate(ids):
+        left, right = f"gv_match.gv_i{n}", f"gv_near.gv_i{n}"
+        if text in key_ids:
+            same_parts.append(f"{left} = {right}")
+        else:
+            same_parts.append(f"({left} = {right} OR ({left} IS NULL AND {right} IS NULL))")
+    same = " AND ".join(same_parts)
     near_from, far_from = q(near_src.node), q(far_src.node)
     reads = [near_src.node, far_src.node, *path.groups, *(scope.sources[a].node for a, _, _ in path.steps)]
     ctes = [

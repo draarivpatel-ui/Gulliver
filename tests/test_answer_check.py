@@ -367,6 +367,10 @@ def tiny_db(tmp_path_factory):
     con.execute("create table b as select i as aid, case when i % 2 = 0 then 'x' end as status from range(1, 6) t(i)")
     con.execute("create table nn as select * from (values (2), (null)) v(v)")
     con.execute("create table pp as select i as id, 'abc_' || i as pin, 1000 + i as salary from range(10) t(i)")
+    con.execute("create table na as select 1 as id, 1 as k, 10 as x, cast(null as integer) as y "
+                "union all select 2, 2, 100, 100")
+    con.execute("create table nb as select * from (values (1, 1), (1, 2), (1, null), (1, null), "
+                "(2, 1), (2, 2), (2, null), (2, null)) v(k, y)")
     con.close()
     return path
 
@@ -395,6 +399,24 @@ def test_conditions_that_keep_the_nulls_do_not_make_a_left_join_inner(tiny, cond
     rejecting = verify_answer(tiny, "select sum(a.id) as s from a left join b on a.id = b.aid "
                                     "where not (b.status is null)")
     assert "GA004" in _rules(rejecting)
+
+
+@pytest.mark.parametrize("joiner", ["join", "left join"])
+@pytest.mark.parametrize(("condition", "matches"), [
+    ("coalesce(na.y, 0) < nb.y", 2),
+    ("na.y is not distinct from nb.y", 2),
+    ("(na.y < nb.y or na.y is null)", 4),
+    ("case when na.y is null then true else na.y < nb.y end", 4),
+])
+def test_null_tolerant_cross_conditions_do_not_hide_fan_out(tiny, joiner, condition, matches):
+    sql = f"select sum(na.x) as s from na {joiner} nb on nb.k = na.k and {condition}"
+    out = verify_answer(tiny, sql)
+    fan = next((f for f in out["findings"] if f["rule"] == "GA001"), None)
+    assert fan is not None, out
+    measured = fan["measured"]
+    assert measured["repeated_rows"] == 1
+    assert measured["max_matches_per_row"] == matches
+    assert measured["extra_rows"] == matches - 1
 
 
 def test_group_by_a_table_beyond_the_far_table_counts_per_group(tiny):
