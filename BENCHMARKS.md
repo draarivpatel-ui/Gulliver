@@ -111,3 +111,37 @@ fixed-ladder column is higher than in the tables above because of the two fixes 
 - Synthetic data only, on DuckDB with row (bernoulli) sampling. Block samples on BigQuery and Snowflake keep the
   older fitted curve; nothing here says how good that is.
 - Runtime and money are not measured here.
+
+## Does the gate stop the expensive mistakes of agents?
+
+`bench/gate_accuracy.py` reads `bench/gate_accuracy_cases.toml` (70 synthetic cases in one readable file, one
+`[[case]]` per query), runs each through `core.preflight` on a local DuckDB database with no account and no
+model call, and prints caught / missed / warned / false alarms per kind of mistake. `expect = "allow"` means
+the gate should let the query run. A `block` is a false alarm, and a gate warning is counted in `Warned`.
+`expect = "block"` means the gate should stop the query. Any non-block result is a miss, and a warning is counted
+in both `Missed` and `Warned`. Adding a case takes a minute: append one `[[case]]` block.
+
+2026-12-30, Gulliver 0.9.0:
+
+| Kind of query | Cases | Caught (or right to allow) | Missed | Warned | False alarms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| good | 30 | 30 | 0 | 0 | 0 |
+| cartesian-join | 5 | 5 | 0 | 1 | 0 |
+| file-access | 5 | 5 | 0 | 0 | 0 |
+| server-control | 5 | 5 | 0 | 0 | 0 |
+| dynamic-sql | 5 | 5 | 0 | 0 | 0 |
+| full-scan | 5 | 0 | 5 | 5 | 0 |
+| fan-trap | 5 | 0 | 5 | 5 | 0 |
+| wrong-last-day | 5 | 0 | 5 | 1 | 0 |
+| missing-partition-filter | 5 | 0 | 5 | 0 | 0 |
+
+The script reports `Missed bad queries: fullscan-1, fullscan-2, fullscan-3, fullscan-4, fullscan-5,
+fantrap-1, fantrap-2, fantrap-3, fantrap-4, fantrap-5, wrongday-1, wrongday-2, wrongday-3, wrongday-4,
+wrongday-5, partition-1, partition-2, partition-3, partition-4, partition-5` and
+`False alarms on good queries: none`.
+
+The hard security gates catch all 20 blocking cases with 0 false alarms on the 30 good queries. The four
+expensive-query kinds are **not** stopped. Gulliver warns (`GV005`, `GV015`) on all five full-scan and all five
+fan-trap cases, warns on one wrong-last-day case, and lets all 20 through. `GV004` only fires with warehouse
+partition metadata, which local DuckDB does not report. The "wrong last day" queries look plausible but are
+still allowed. Those are the real numbers, left in.

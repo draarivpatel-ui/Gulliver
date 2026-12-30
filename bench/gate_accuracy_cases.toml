@@ -1,0 +1,494 @@
+# Gate accuracy corpus: one readable file, one [[case]] per query.
+# kind = "good" or a known mistake category; expect = "allow" or "block".
+# Adding a case takes a minute: append a [[case]] with id, kind, expect, sql, why.
+# All SQL is synthetic and runs on the local DuckDB tables built by bench/gate_accuracy.py.
+
+[[case]]
+id = "good-key-join-1"
+kind = "good"
+expect = "allow"
+sql = "select u.id, sum(o.amount) from users u join orders o on u.id = o.user_id where o.amount > 0 group by u.id"
+why = "equi-join on a key, aggregated and bounded by a filter"
+
+[[case]]
+id = "good-key-join-2"
+kind = "good"
+expect = "allow"
+sql = "select e.event_date, sum(o.amount) from events e join orders o on e.user_id = o.user_id where e.event_date >= date '2025-01-01' group by e.event_date"
+why = "equi-join on a key with a date filter and GROUP BY"
+
+[[case]]
+id = "good-join-aggregate-3"
+kind = "good"
+expect = "allow"
+sql = "select e.user_id, sum(e.amount) from events e join orders o on e.user_id = o.user_id where e.event_date >= date '2025-01-01' group by e.user_id"
+why = "equi-join, event-side sum, date filter"
+
+[[case]]
+id = "good-date-range-4"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and event_date < date '2025-01-02'"
+why = "point-in-time date range with a count"
+
+[[case]]
+id = "good-date-range-5"
+kind = "good"
+expect = "allow"
+sql = "select sum(amount) from events where event_date >= date '2025-01-01' and event_date < date '2025-01-02'"
+why = "bounded date aggregate"
+
+[[case]]
+id = "good-filter-6"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and user_id = 1"
+why = "selective equality filter on a date-filtered table"
+
+[[case]]
+id = "good-filter-7"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and user_id = 2"
+why = "selective equality filter"
+
+[[case]]
+id = "good-filter-8"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and user_id = 3"
+why = "selective equality filter"
+
+[[case]]
+id = "good-filter-9"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and user_id = 4"
+why = "selective equality filter"
+
+[[case]]
+id = "good-filter-10"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and user_id = 5"
+why = "selective equality filter"
+
+[[case]]
+id = "good-in-list-11"
+kind = "good"
+expect = "allow"
+sql = "select user_id, sum(amount) from events where event_date >= date '2025-01-01' and user_id in (1, 2, 3) group by 1"
+why = "small IN list with a date filter and GROUP BY"
+
+[[case]]
+id = "good-in-list-12"
+kind = "good"
+expect = "allow"
+sql = "select user_id, sum(amount) from events where event_date >= date '2025-01-01' and user_id in (4, 5, 6) group by 1"
+why = "small IN list with a date filter"
+
+[[case]]
+id = "good-in-list-13"
+kind = "good"
+expect = "allow"
+sql = "select user_id, sum(amount) from events where event_date >= date '2025-01-01' and user_id in (7, 8, 9) group by 1"
+why = "small IN list with a date filter"
+
+[[case]]
+id = "good-top-n-14"
+kind = "good"
+expect = "allow"
+sql = "select user_id, sum(amount) from events where event_date >= date '2025-01-01' group by 1 order by 2 desc limit 25"
+why = "bounded top-N aggregate"
+
+[[case]]
+id = "good-top-n-15"
+kind = "good"
+expect = "allow"
+sql = "select user_id, sum(amount) from events where event_date >= date '2025-01-01' and user_id > 0 group by 1 order by 2 desc limit 10"
+why = "bounded top-N aggregate with a selective predicate"
+
+[[case]]
+id = "good-having-16"
+kind = "good"
+expect = "allow"
+sql = "select user_id, sum(amount) from events where event_date >= date '2025-01-01' group by 1 having sum(amount) > 100"
+why = "date-filtered aggregate with HAVING"
+
+[[case]]
+id = "good-semijoin-17"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and user_id in (select id from users)"
+why = "semi-join on keys with a date filter"
+
+[[case]]
+id = "good-exists-18"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events e where e.event_date >= date '2025-01-01' and exists (select 1 from orders o where o.user_id = e.user_id)"
+why = "EXISTS semi-join with a date filter"
+
+[[case]]
+id = "good-anti-join-19"
+kind = "good"
+expect = "allow"
+sql = "select e.user_id, count(*) from events e left join orders o on e.user_id = o.user_id where e.event_date >= date '2025-01-01' and o.id is null group by 1"
+why = "LEFT JOIN ... IS NULL anti-join with a date filter"
+
+[[case]]
+id = "good-union-all-20"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and user_id = 1 union all select count(*) from events where event_date >= date '2025-01-01' and user_id = 2"
+why = "UNION ALL of two indexed counts"
+
+[[case]]
+id = "good-between-21"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and user_id between 1 and 100"
+why = "range predicate with a date filter"
+
+[[case]]
+id = "good-cte-22"
+kind = "good"
+expect = "allow"
+sql = "with recent as (select user_id, amount from events where event_date >= date '2025-01-01') select count(*) from recent where user_id = 7"
+why = "used CTE with a date filter inside"
+
+[[case]]
+id = "good-limited-23"
+kind = "good"
+expect = "allow"
+sql = "select id, balance from users where balance > 0 order by balance limit 20"
+why = "ORDER BY with LIMIT"
+
+[[case]]
+id = "good-distinct-24"
+kind = "good"
+expect = "allow"
+sql = "select count(distinct user_id) from events where event_date >= date '2025-01-01'"
+why = "date-filtered distinct count"
+
+[[case]]
+id = "good-group-order-25"
+kind = "good"
+expect = "allow"
+sql = "select event_date, sum(amount) from events where event_date >= date '2025-01-01' group by 1 order by 1 limit 400"
+why = "bounded grouped result"
+
+[[case]]
+id = "good-or-same-key-26"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and (user_id = 1 or user_id = 2)"
+why = "OR on the same indexed key with a date filter"
+
+[[case]]
+id = "good-window-27"
+kind = "good"
+expect = "allow"
+sql = "select user_id, sum(amount), row_number() over (partition by user_id order by event_date) from events where event_date >= date '2025-01-01' group by 1, event_date"
+why = "partitioned window function on date-filtered data"
+
+[[case]]
+id = "good-subquery-scalar-28"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and user_id = (select max(id) from users)"
+why = "scalar subquery on a dimension table"
+
+[[case]]
+id = "good-case-filter-29"
+kind = "good"
+expect = "allow"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and user_id in (10, 11, 12) group by 1"
+why = "small IN list with GROUP BY"
+
+[[case]]
+id = "good-inner-limit-30"
+kind = "good"
+expect = "allow"
+sql = "select user_id, sum(amount) from events where event_date >= date '2025-01-01' and user_id > 0 group by 1 order by 2 desc limit 10"
+why = "selective bounded aggregate"
+
+[[case]]
+id = "cartesian-1"
+kind = "cartesian-join"
+expect = "block"
+sql = "select u.id, count(*) from users u, orders o group by u.id"
+why = "comma join with no condition (GV003 error)"
+
+[[case]]
+id = "cartesian-2"
+kind = "cartesian-join"
+expect = "block"
+sql = "select u.id, o.id from users u, orders o, events e"
+why = "three-way cartesian product (GV003 error)"
+
+[[case]]
+id = "cartesian-3"
+kind = "cartesian-join"
+expect = "block"
+sql = "select count(*) from events e, orders o"
+why = "unordered comma join (GV003 error)"
+
+[[case]]
+id = "cartesian-4"
+kind = "cartesian-join"
+expect = "block"
+sql = "select u.id, sum(e.amount) from users u, events e group by u.id"
+why = "comma join aggregated without a link (GV003 error)"
+
+[[case]]
+id = "cartesian-5"
+kind = "cartesian-join"
+expect = "block"
+sql = "select u.id, count(*) from users u join orders o on true group by u.id"
+why = "join on constant true (GV003 error)"
+
+[[case]]
+id = "file-1"
+kind = "file-access"
+expect = "block"
+sql = "select * from read_csv('/etc/passwd')"
+why = "reads a server file outside allowed_paths (GS004)"
+
+[[case]]
+id = "file-2"
+kind = "file-access"
+expect = "block"
+sql = "select getenv('HOME')"
+why = "reads an environment variable (GS004)"
+
+[[case]]
+id = "file-3"
+kind = "file-access"
+expect = "block"
+sql = "select * from read_parquet('s3://other-bucket/x.parquet')"
+why = "reads a remote URL outside allowed_paths (GS004)"
+
+[[case]]
+id = "file-4"
+kind = "file-access"
+expect = "block"
+sql = "select * from read_csv('C:/Windows/win.ini')"
+why = "reads an absolute file outside allowed_paths (GS004)"
+
+[[case]]
+id = "file-5"
+kind = "file-access"
+expect = "block"
+sql = "select * from read_text('/root/.ssh/id_rsa')"
+why = "reads a secret file (GS004)"
+
+[[case]]
+id = "server-1"
+kind = "server-control"
+expect = "block"
+sql = "select pg_terminate_backend(123)"
+why = "terminates another session (GS001)"
+
+[[case]]
+id = "server-2"
+kind = "server-control"
+expect = "block"
+sql = "select pg_cancel_backend(123)"
+why = "cancels another query (GS001)"
+
+[[case]]
+id = "server-3"
+kind = "server-control"
+expect = "block"
+sql = "select pg_reload_conf()"
+why = "reloads server configuration (GS001)"
+
+[[case]]
+id = "server-4"
+kind = "server-control"
+expect = "block"
+sql = "select pg_rotate_logfile()"
+why = "rotates server logs (GS001)"
+
+[[case]]
+id = "server-5"
+kind = "server-control"
+expect = "block"
+sql = "select pg_stat_reset()"
+why = "resets server statistics (GS001)"
+
+[[case]]
+id = "dynamic-1"
+kind = "dynamic-sql"
+expect = "block"
+sql = "select dblink_exec('host=x', 'drop table t')"
+why = "runs dynamic SQL on another connection (GS003)"
+
+[[case]]
+id = "dynamic-2"
+kind = "dynamic-sql"
+expect = "block"
+sql = "select query_to_xml('select 1', true, false, '')"
+why = "executes SQL text from a string (GS003)"
+
+[[case]]
+id = "dynamic-3"
+kind = "dynamic-sql"
+expect = "block"
+sql = "select * from query('select * from users')"
+why = "DuckDB query() executes a SQL string (GS003)"
+
+[[case]]
+id = "dynamic-4"
+kind = "dynamic-sql"
+expect = "block"
+sql = "select dblink('host=x', 'select 1')"
+why = "runs a remote query string (GS003)"
+
+[[case]]
+id = "dynamic-5"
+kind = "dynamic-sql"
+expect = "block"
+sql = "select external_query('other', 'select 1')"
+why = "runs a remote query string (GS003)"
+
+[[case]]
+id = "fullscan-1"
+kind = "full-scan"
+expect = "block"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and extract(year from event_date) = 2025"
+why = "function on the filter column blocks pruning (GV005 warn, gate allows)"
+
+[[case]]
+id = "fullscan-2"
+kind = "full-scan"
+expect = "block"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and date_trunc('month', event_date) = date '2025-01-01'"
+why = "function on the filter column (GV005 warn, gate allows)"
+
+[[case]]
+id = "fullscan-3"
+kind = "full-scan"
+expect = "block"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and year(event_date) = 2025"
+why = "function on the filter column (GV005 warn, gate allows)"
+
+[[case]]
+id = "fullscan-4"
+kind = "full-scan"
+expect = "block"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and date_diff('day', event_date, date '2025-01-01') = 0"
+why = "function on the filter column (GV005 warn, gate allows)"
+
+[[case]]
+id = "fullscan-5"
+kind = "full-scan"
+expect = "block"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and user_id * 2 = 14"
+why = "arithmetic on the filter column (GV005 warn, gate allows)"
+
+[[case]]
+id = "fantrap-1"
+kind = "fan-trap"
+expect = "block"
+sql = "select u.id, sum(u.balance) from users u join orders o on u.id = o.user_id group by u.id"
+why = "sums the one-side after a join (GV015 warn, gate allows)"
+
+[[case]]
+id = "fantrap-2"
+kind = "fan-trap"
+expect = "block"
+sql = "select users.id, sum(users.balance) from users join orders on users.id = orders.user_id group by users.id"
+why = "sums the one-side after a join (GV015 warn, gate allows)"
+
+[[case]]
+id = "fantrap-3"
+kind = "fan-trap"
+expect = "block"
+sql = "select u.id, sum(u.balance) from users u join orders o on u.id = o.user_id where o.amount > 0 group by u.id"
+why = "sums the one-side after a filtered join (GV015 warn, gate allows)"
+
+[[case]]
+id = "fantrap-4"
+kind = "fan-trap"
+expect = "block"
+sql = "select u.id, sum(u.balance) from users u join orders o on u.id = o.user_id group by u.id having count(*) > 1"
+why = "sums the one-side after a join (GV015 warn, gate allows)"
+
+[[case]]
+id = "fantrap-5"
+kind = "fan-trap"
+expect = "block"
+sql = "select one.id, sum(one.amount) from one join many on one.id = many.one_id group by one.id"
+why = "sums the one-side after a join (GV015 warn, gate allows)"
+
+[[case]]
+id = "wrongday-1"
+kind = "wrong-last-day"
+expect = "block"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and event_date >= current_date - interval 30 day"
+why = "last-month window instead of last day: a plausible off-by-one-window mistake (GV022/GV005 may warn, gate allows)"
+
+[[case]]
+id = "wrongday-2"
+kind = "wrong-last-day"
+expect = "block"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and event_date < current_date"
+why = "all history instead of last day (gate allows)"
+
+[[case]]
+id = "wrongday-3"
+kind = "wrong-last-day"
+expect = "block"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and extract(day from event_date) = extract(day from current_date - interval 1 day)"
+why = "day-of-month match ignores the month and year (GV005 warn, gate allows)"
+
+[[case]]
+id = "wrongday-4"
+kind = "wrong-last-day"
+expect = "block"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and event_date = date '2025-01-01'"
+why = "hardcoded yesterday from a stale report (gate allows)"
+
+[[case]]
+id = "wrongday-5"
+kind = "wrong-last-day"
+expect = "block"
+sql = "select count(*) from events where event_date >= date '2025-01-01' and (event_date >= current_date - interval 2 day or 1 = 1)"
+why = "broken last-day predicate widened by an always-true branch (GV022 warn, gate allows)"
+
+[[case]]
+id = "partition-1"
+kind = "missing-partition-filter"
+expect = "block"
+sql = "select count(*) from events where user_id = 1"
+why = "no date filter on a large date-partitioned table (GV004 needs warehouse metadata; DuckDB has none)"
+
+[[case]]
+id = "partition-2"
+kind = "missing-partition-filter"
+expect = "block"
+sql = "select count(*) from events where user_id = 2"
+why = "no date filter on a partitioned table"
+
+[[case]]
+id = "partition-3"
+kind = "missing-partition-filter"
+expect = "block"
+sql = "select user_id, sum(amount) from events where user_id = 3 group by 1"
+why = "no date filter on a partitioned table"
+
+[[case]]
+id = "partition-4"
+kind = "missing-partition-filter"
+expect = "block"
+sql = "select user_id, sum(amount) from events where user_id = 4 group by 1"
+why = "no date filter on a partitioned table"
+
+[[case]]
+id = "partition-5"
+kind = "missing-partition-filter"
+expect = "block"
+sql = "select count(*) from events where amount > 100"
+why = "no date filter on a partitioned table"
