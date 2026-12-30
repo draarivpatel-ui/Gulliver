@@ -124,13 +124,14 @@ class Store:
         rid = receipt.setdefault("receipt_id", self.new_id(receipt.get("action", "rec")))
         receipt.setdefault("created_at", iso(now_utc()))
         path = self.receipts_dir / f"{rid}.json"
+        first_save = not path.exists()   # a receipt can be saved again with more detail; it still gets one span
         tmp = path.with_name(f"{rid}.{secrets.token_hex(4)}.tmp")   # unique, so writers never share a tmp file
         data = json.dumps(receipt, indent=2, default=str).encode("utf-8")
         tmp.write_bytes(data)   # bytes, so the file is exactly what is hashed (text mode writes \r\n on Windows)
         os.replace(tmp, path)
         self._audit("receipt", rid, data)
         telemetry = getattr(self.settings, "telemetry", None) if self.settings is not None else None
-        if telemetry is not None and getattr(telemetry, "enabled", False):
+        if first_save and telemetry is not None and getattr(telemetry, "enabled", False):
             try:
                 from .telemetry import emit_receipt
 

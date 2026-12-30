@@ -27,19 +27,15 @@ _ESTIMATE = {"gulliver.estimate.bytes": "bytes", "gulliver.estimate.cost_usd": "
 _lock = threading.RLock()
 _runtime: Any = None
 _runtime_failed = _shutdown_registered = False
-_warned, _emitted = set(), set()
-
-
-def _claim(receipt_id: str) -> bool:
-    """True once for a receipt id; a receipt saved twice gets one span."""
-    with _lock:
-        first = receipt_id not in _emitted
-        _emitted.add(receipt_id)
-        return first
+_warned: set[str] = set()   # three fixed keys: missing, setup, export
 
 
 class _OncePerMessageFilter(logging.Filter):
-    """A dead collector may otherwise repeat the same exporter error for every batch."""
+    """A dead collector may otherwise repeat the same exporter error for every batch.
+
+    After MAX_SEEN different messages it starts over, so an old message can then be logged once more."""
+
+    MAX_SEEN = 64
 
     def __init__(self) -> None:
         super().__init__()
@@ -47,9 +43,12 @@ class _OncePerMessageFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         key = (record.levelno, record.msg)
-        first = key not in self.seen
+        if key in self.seen:
+            return False
+        if len(self.seen) >= self.MAX_SEEN:
+            self.seen.clear()
         self.seen.add(key)
-        return first
+        return True
 
 
 def _warn_once(key: str, message: str) -> None:
@@ -246,12 +245,9 @@ def span_attributes(receipt: dict[str, Any], settings: Any) -> dict[str, Any]:
 
 
 def emit_receipt(receipt: dict[str, Any], settings: Any) -> None:
-    """Emit at most one span for a receipt. Synchronous failures stay contained by store.py."""
+    """Emit one span. store.py calls this for the first save of a receipt only and contains failures."""
     telemetry = getattr(settings, "telemetry", None)
     if telemetry is None or not telemetry.enabled:
-        return
-    rid = str(receipt.get("receipt_id") or "")
-    if not rid or not _claim(rid):
         return
     runtime = _otlp_runtime()
     if runtime is None:

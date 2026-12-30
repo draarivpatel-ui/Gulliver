@@ -15,6 +15,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -203,12 +204,48 @@ def test_otlp_timeout_variables_are_left_to_the_exporter(monkeypatch):
     assert _exporter_options() == {}
 
 
-def test_receipt_claim_allows_only_one_emit():
-    from gulliver.telemetry import _claim
+class _Spans:
+    """Stands in for the tracer and its spans, and counts them by receipt id."""
 
-    rid = "gv-test-claim-" + str(time.time_ns())
-    assert _claim(rid) is True
-    assert _claim(rid) is False
+    def __init__(self, failure=None):
+        self.ids, self.failure = [], failure
+
+    def start_span(self, name, attributes, **more):
+        self.ids.append(attributes["gulliver.receipt.id"])
+        if self.failure:
+            raise self.failure
+        return self
+
+    def end(self, end_time):
+        pass
+
+
+def _state_size(telemetry):
+    return sum(len(value) for value in vars(telemetry).values() if isinstance(value, (set, dict, list)))
+
+
+@pytest.mark.parametrize("failure", [None, RuntimeError("export is broken")])
+def test_a_long_running_server_keeps_no_receipt_ids(tmp_path, monkeypatch, failure):
+    import gulliver.telemetry as telemetry
+    from gulliver.store import Store
+
+    config = tmp_path / "gulliver.toml"
+    config.write_text(f"state_dir = {json.dumps(str(tmp_path / 'state'))}\n[telemetry]\nenabled = true\n")
+    settings = load_settings(config)
+    spans = _Spans(failure)
+    trace = SimpleNamespace(SpanKind=SimpleNamespace(CLIENT=1))
+    monkeypatch.setattr(telemetry, "_runtime", {"tracer": spans, "trace": trace})
+    before = _state_size(telemetry)
+    saved = []
+    for number in range(500):
+        receipt = {"action": "run", "status": "ok", "number": number}
+        saved.append(Store(settings.state_dir, settings).save_receipt(receipt))
+        receipt["note"] = "saved again"   # a new Store, as every call of a tool makes one
+        assert Store(settings.state_dir, settings).save_receipt(receipt) == saved[-1]
+    assert spans.ids == saved   # one span for each receipt, also when the export fails
+    assert _state_size(telemetry) == before
+    last = Store(settings.state_dir, settings).load_receipt(saved[-1])
+    assert (last["number"], last["note"]) == (499, "saved again")
 
 
 def test_repeated_exporter_log_lines_are_suppressed_only_when_identical():
@@ -224,6 +261,10 @@ def test_repeated_exporter_log_lines_are_suppressed_only_when_identical():
     assert filt.filter(record("retrying in %.2fs", 0.9)) is True
     assert filt.filter(record("retrying in %.2fs", 1.1)) is False   # retry jitter is still the same repeated warning
     assert filt.filter(record("different failure")) is True
+    for number in range(10_000):
+        assert filt.filter(record(f"failure {number}")) is True
+        assert filt.filter(record(f"failure {number}")) is False
+        assert len(filt.seen) <= filt.MAX_SEEN
 
 
 def test_owned_provider_shutdown_removes_the_exporter_filter(monkeypatch):
