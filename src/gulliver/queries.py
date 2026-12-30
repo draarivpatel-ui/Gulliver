@@ -374,7 +374,7 @@ def run_query(settings: Settings, name: str, params: dict[str, Any] | None = Non
     result = core.run(settings, bound, connection=conn_name, max_rows=rows, allow_write=False)
     result["query"] = {"name": name, "params": used}
     if result.get("receipt_id"):
-        Store(settings.state_dir).save_receipt(result)   # the receipt names the query and its parameters
+        Store(settings.state_dir, settings).save_receipt(result)   # the receipt names the query and its parameters
     return result
 
 

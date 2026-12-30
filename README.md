@@ -382,11 +382,16 @@ agent_day_usd = 5           # per agent per day (optional)
 ```
 
 The example file also shows the settings for the read-only gate (`allowed_paths`, `allow_remote`,
-`allow_functions`), the result guard (`policy`), the runaway guard, `[lint]`, `[review]` and `[approval]`.
+`allow_functions`), the result guard (`policy`), the runaway guard, `[lint]`, `[review]`, `[approval]` and `[telemetry]`.
 An unknown top-level key or section is refused, so a typo such as `[budjet]` cannot silently fall back to the
 default budget. Sections such as `[budget]`, `[connections.local]`, `[approval]`, `[lint]` and `[review]`
 must be TOML tables. A value such as `budget = 3` produces a configuration error naming the section,
 with exit code 1 and advice to fix `gulliver.toml` or the flags.
+
+OpenTelemetry is off by default and needs `pip install "gulliver-mcp[otel]"`. With `[telemetry] enabled = true`,
+Gulliver sends one span per receipt through the standard `OTEL_EXPORTER_OTLP_*` environment variables.
+SQL text stays out unless `sql_text = true`; SQL can hold values, for example in a `WHERE` condition.
+If the application sets its provider after Gulliver's first receipt, OpenTelemetry ignores that later provider.
 
 ### A read-only Postgres role
 

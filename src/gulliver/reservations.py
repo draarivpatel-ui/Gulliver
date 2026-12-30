@@ -175,7 +175,7 @@ def reserve(settings: Settings, engine: Any, *, cost: float | None, kind: str, c
 
     An unknown cost cannot be checked, but it does hold up to the per-query limit so that others see it. On an
     engine that bills nothing this does nothing. Call `hold.settle(ledger_entry)` after the query."""
-    store = Store(settings.state_dir)
+    store = Store(settings.state_dir, settings)
     if not engine.billed and not cost:
         yield Hold(store)
         return
