@@ -619,6 +619,9 @@ hash, so it scales to billions of rows and costs about one scan per side. Only b
 every engine, so you can diff across engines; values are compared as text, so cast or round in your queries where
 engines format numbers or timestamps differently. Use it after a refactor, a migration or an incremental switch.
 
+With `--columns amount,status`, Gulliver compares those values for each key. The key is always included,
+even when you leave it out of `--columns`.
+
 `--values N` (0-20) adds the left and right values of the differing columns for up to N changed keys, and
 `--profile` compares a column profile of both sides (null share, distinct count, min, max). Both run as extra
 gated queries, and the values pass the result guard.

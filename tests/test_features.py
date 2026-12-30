@@ -491,6 +491,25 @@ def test_diff_unknown_column_refused(settings, capsys):
     assert "Column(s) not in both results: nosuch" in capsys.readouterr().out
 
 
+def test_diff_columns_keeps_values_with_their_keys(settings):
+    # One bucket puts both keys together. The same two amounts now belong to different orders.
+    left = "select 1 id, 10 amount union all select 2, 20"
+    right = "select 1 id, 20 amount union all select 2, 10"
+    r = features.diff(settings, left, right, ["id"], columns=["amount"], buckets=1)
+    assert r["identical"] is False
+    assert r["columns_compared"] == ["amount"]
+    assert r["differences"]["changed"]["columns"] == {"amount": 2}
+
+
+def test_diff_columns_keeps_every_part_of_a_composite_key(settings):
+    left = "select 1 shop, 1 id, 10 amount"
+    right = "select 1 shop, 2 id, 10 amount"
+    r = features.diff(settings, left, right, ["shop", "id"], columns=["shop", "amount"], buckets=1)
+    assert r["identical"] is False
+    assert r["differences"]["only_in_left"]["sample"] == ["1|1"]
+    assert r["differences"]["only_in_right"]["sample"] == ["1|2"]
+
+
 def test_diff_columns_mixed_case(settings):
     r = features.diff(settings, "users", "select user_id, country, signup_date from users", ["user_id"],
                       columns=["COUNTRY"])
