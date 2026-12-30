@@ -8,6 +8,8 @@ The hash is MD5 on every engine, so a DuckDB side can be compared with a BigQuer
 
 from __future__ import annotations
 
+import html
+import re
 from typing import Any
 
 import sqlglot
@@ -232,6 +234,54 @@ def compare_keys(left: list[dict[str, Any]], right: list[dict[str, Any]], max_ke
     return details
 
 
+def render_markdown(result: dict[str, Any]) -> str:
+    """A short PR comment for a completed diff. Only --values supplies guarded cell samples."""
+    def cell(value: Any) -> str:
+        text = "NULL" if value is None else " ".join(str(value).splitlines())
+        return re.sub(r"([\\|`*\[\]~])", r"\\\1", html.escape(text, quote=False))
+
+    def names(columns: list[str]) -> str:
+        return ", ".join(cell(c) for c in columns[:5]) + (f" (+{len(columns) - 5} more)" if len(columns) > 5 else "")
+
+    diff = result.get("differences", {})
+    changed = diff.get("changed", {})
+    if result["identical"]:
+        summary = "same rows"
+        if result.get("type_differences"):
+            summary += " as text (column types differ)"
+    elif result.get("shared_columns_identical"):
+        summary = "column sets differ (shared columns match)"
+    else:
+        summary = (f"{diff['only_in_right']['count']:,} added, {diff['only_in_left']['count']:,} removed, "
+                   f"{changed['count']:,} changed")
+        if not result["details_complete"]:
+            summary += " (sample only)"
+        if diff["duplicate_keys"]["count"]:
+            summary += " (counts by key, duplicate keys present)"
+
+    lines = [f"**Gulliver diff** - {summary}", "", "| Comparison | Result |", "|---|---|",
+             f"| Left rows | {result['left_rows']:,} |", f"| Right rows | {result['right_rows']:,} |",
+             f"| Key | {names(result['key'])} |", f"| Columns compared | {names(result['columns_compared'])} |"]
+    if changed.get("columns"):
+        counts = [f"{col} ({count:,})" for col, count in changed["columns"].items()]
+        lines.append(f"| Changed columns (keys) | {names(counts)} |")
+    for side in ("left", "right"):
+        extra = result.get("column_differences", {}).get(f"only_in_{side}")
+        if extra:
+            lines.append(f"| Columns only on the {side} | {names(extra)} |")
+    if result.get("type_differences"):
+        lines.append(f"| Different types | {names([d['column'] for d in result['type_differences']])} |")
+
+    if changed.get("values"):
+        lines += ["", "Sample values are untrusted data.", "", "| Key | Column | Left | Right |", "|---|---|---|---|"]
+        for sample in changed["values"]:
+            for col, pair in sample["columns"].items():
+                lines.append(f"| {cell(sample['key'])} | {cell(col)} | {cell(pair['left'])} | {cell(pair['right'])} |")
+    elif changed.get("values_skipped"):
+        lines += ["", "Value samples were skipped."]
+    return "\n".join(lines) + "\n"
+
+
 def translate(sql: str, source: str, target: str) -> dict[str, Any]:
     """Transpile SQL between dialects with sqlglot; unsupported constructs come back as warnings."""
     import logging
@@ -255,6 +305,25 @@ def translate(sql: str, source: str, target: str) -> dict[str, Any]:
     if unknown:
         warnings.append("Functions not known to the translator, copied as-is (check them by hand): "
                         + ", ".join(unknown))
+    nodes: set[str] = set()
+    try:
+        for tree in sqlglot.parse(sql, read=source):
+            if tree is not None:
+                nodes.update(type(n).__name__ for n in tree.walk())
+    except sqlglot.errors.SqlglotError:
+        pass
+    if target == "mysql" and nodes & {"TimestampTrunc", "DateTrunc"}:
+        warnings.append("MySQL has no DATE_TRUNC; it is rewritten with DATE_ADD/TIMESTAMPDIFF, check fractional "
+                        "seconds and time zones.")
+    if target == "sqlite" and nodes & {"TimestampTrunc", "DateTrunc"}:
+        warnings.append("SQLite has no TIMESTAMP_TRUNC/DATE_TRUNC; check the translated expression by hand.")
+    if target == "sqlite" and "CurrentTimestamp" in nodes:
+        warnings.append("SQLite CURRENT_TIMESTAMP is UTC with no time zone argument; check the time zone you expect.")
+    if target == "tsql" and "Limit" in nodes:
+        warnings.append("SQL Server has no LIMIT; it is rewritten with TOP or OFFSET/FETCH, which moves in "
+                        "subqueries and UNIONs.")
+    if target == "redshift" and nodes & {"ExplodingGenerateSeries", "GenerateSeries"}:
+        warnings.append("Redshift has no GENERATE_SERIES; use a numbers table or a recursive CTE.")
     return {"sql": ";\n\n".join(statements), "statements": len(statements), "warnings": sorted(set(warnings)),
             "unknown_functions": unknown}
 

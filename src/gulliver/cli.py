@@ -6,7 +6,9 @@ Exit codes: 0 ok/warn/skipped, 1 error, 2 block, 3 needs_rehearsal / needs_appro
 from __future__ import annotations
 
 import argparse
+import difflib
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -15,13 +17,46 @@ from . import __version__, core
 from .config import ConfigError, load_settings
 from .engines import DIALECTS
 
+
+class _Parser(argparse.ArgumentParser):
+    """Argument parser that adds a 'Did you mean' line for a mistyped command or option."""
+
+    def error(self, message: str) -> None:  # type: ignore[override]
+        self._suggest(message)
+        super().error(message)
+
+    def _suggest(self, message: str) -> None:
+        m = re.search(r"invalid choice: '([^']+)' \(choose from (.*)\)", message)
+        if m:
+            choices = [c.strip().strip("'\"") for c in m.group(2).split(", ")]
+            close = difflib.get_close_matches(m.group(1), choices, n=1, cutoff=0.6)
+            if close:
+                self._print_message(f"Did you mean: {close[0]}?\n", sys.stderr)
+            return
+        m = re.search(r"unrecognized arguments: (--?[A-Za-z0-9_-]+)", message)
+        if m:
+            options = set(self._option_string_actions)
+            for action in self._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    for subparser in action.choices.values():
+                        options.update(subparser._option_string_actions)
+            close = difflib.get_close_matches(m.group(1), sorted(options), n=1, cutoff=0.6)
+            if close:
+                self._print_message(f"Did you mean: {close[0]}?\n", sys.stderr)
+
+
 EXIT = {"ok": 0, "warn": 0, "skipped": 0, "error": 1, "block": 2, "needs_rehearsal": 3, "needs_approval": 3,
         "fail": 4}
 
 
 def _read_sql(args: argparse.Namespace) -> str:
-    if getattr(args, "file", None):
-        path = Path(args.file)
+    file = getattr(args, "file", None)
+    if file == "-" or (not file and args.sql == "-"):
+        if sys.stdin.isatty():
+            raise ValueError("Expected SQL on stdin: pipe SQL into gulliver, or use -f file.sql")
+        return sys.stdin.read()
+    if file:
+        path = Path(file)
         if not path.exists():
             raise ValueError(f"SQL file not found: {args.file}")
         if path.is_dir():      # not `is_file`: a pipe such as -f <(...) is no regular file, but can be read
@@ -31,7 +66,7 @@ def _read_sql(args: argparse.Namespace) -> str:
             return path.read_text(encoding="utf-8-sig")
         except OSError as exc:
             raise ValueError(f"could not read SQL file {args.file}: {exc.strerror or exc}") from exc
-    if args.sql == "-" or (args.sql is None and not sys.stdin.isatty()):
+    if args.sql is None and not sys.stdin.isatty():
         return sys.stdin.read()
     if not args.sql:
         raise SystemExit("gulliver: give SQL as an argument, with -f file.sql, or on stdin")
@@ -61,19 +96,49 @@ def _write_output(args: argparse.Namespace, text: str | None) -> None:
         write_output_file(path, text)
 
 
+def _check_summary(result: dict[str, Any]) -> str:
+    lines = [f"{'check':20} {'target':25} {'status':8} {'failed':>6}  {'receipt':12}  next_step"]
+    for t in result["targets"]:
+        rec = t.get("receipt_id") or ""
+        step = t.get("next_step", "")
+        lines.append(f"{t['name'][:20]:20} {t['target'][:25]:25} {t['status']:8} {t['failed']:>6}  {rec:12}  {step}")
+    lines.append(f"\nnext: {result.get('next_step', '')}")
+    return "\n".join(lines)
+
+
+def _emit_check(args: argparse.Namespace, result: dict[str, Any]) -> int:
+    if args.format == "junit":
+        from .junit import check_junit
+
+        text = check_junit(result, args.target)
+    elif args.json and not args.output:
+        return _emit(result, True)
+    elif result.get("all"):
+        text = _check_summary(result)
+    elif args.output and result.get("checks"):
+        from .receipts import render_markdown
+
+        text = render_markdown(result)
+    else:
+        return _emit(result, args.json)
+
+    if args.output:
+        write_output_file(args.output, text.rstrip("\n") + "\n")
+        if args.json:
+            return _emit(result, True)
+    else:
+        print(text)
+    return EXIT.get(result["status"], 1)
+
+
 def _print_human(result: dict[str, Any]) -> None:
     from .receipts import render_markdown
 
-    if result.get("all") and "targets" in result:
-        print(f"{'check':20} {'target':25} {'status':8} {'failed':>6}  {'receipt':12}  next_step")
-        for t in result["targets"]:
-            rec = t.get("receipt_id") or ""
-            step = t.get("next_step", "")
-            print(f"{t['name'][:20]:20} {t['target'][:25]:25} {t['status']:8} {t['failed']:>6}  {rec:12}  {step}")
-        print(f"\nnext: {result.get('next_step', '')}")
-        return
     if "markdown" in result:
         print(result["markdown"])
+        return
+    if "html" in result:
+        print(result["html"], end="")
         return
     if result.get("receipt_id") and result.get("action"):
         print(render_markdown(result))
@@ -94,6 +159,25 @@ def _print_human(result: dict[str, Any]) -> None:
                 print(f"  {c['column']:30} {c['kind']:7} {c['category']:12} {c['action']:6} ({c['detected_by']})")
         for note in result.get("notes") or []:
             print(f"note: {note}")
+        print(f"\nnext: {result.get('next_step', '')}")
+        return
+    if "pending" in result and isinstance(result["pending"], list):
+        pending = result["pending"]
+        if not pending:
+            print(result.get("message", "No pending approvals."))
+        else:
+            id_w = max(len("receipt_id"), *(len(str(p.get("receipt_id") or "")) for p in pending))
+            req_w = max(len("requester"), *(len(str(p.get("requester") or "")) for p in pending))
+            costs = [core._fmt_usd(p.get("estimated_cost_usd")) for p in pending]
+            cost_w = max(len("cost"), *(len(c) for c in costs))
+            print(f"{'receipt_id':{id_w}}  {'requester':{req_w}}  {'cost':>{cost_w}}  sql")
+            for p, cost_str in zip(pending, costs, strict=True):
+                print(
+                    f"{str(p.get('receipt_id') or ''):{id_w}}  "
+                    f"{str(p.get('requester') or ''):{req_w}}  "
+                    f"{cost_str:>{cost_w}}  "
+                    f"{p.get('sql_preview') or ''}"
+                )
         print(f"\nnext: {result.get('next_step', '')}")
         return
     if "tables" in result and isinstance(result["tables"], list):
@@ -245,11 +329,11 @@ def _add_common(p: argparse.ArgumentParser, defaults: bool) -> None:
 
 def _add_sql_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("sql", nargs="?", help="SQL text, or '-' to read stdin")
-    p.add_argument("-f", "--file", help="Read the SQL from a file")
+    p.add_argument("-f", "--file", help="Read the SQL from a file, or '-' for stdin")
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="gulliver",
         description="Test on tiny data before you run on giant data.",
         epilog="Workflow: inspect -> preflight -> rehearse -> run -> receipt. Docs: "
@@ -280,7 +364,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("lint", help="Scale lint only (no database needed): one SQL string, or files and folders")
     p.add_argument("sql", nargs="*", help="SQL text, '-' to read stdin, or .sql files and folders (CI mode)")
-    p.add_argument("-f", "--file", help="Read one SQL statement from a file")
+    p.add_argument("-f", "--file", help="Read one SQL statement from a file, or '-' for stdin")
     p.add_argument("--dialect", default=None, choices=sorted(DIALECTS),
                    help="duckdb, postgres, bigquery, snowflake, clickhouse or sqlite")
     p.add_argument("--format", choices=["text", "json", "sarif", "github", "gitlab", "junit", "markdown"], default=None,
@@ -302,6 +386,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "several statements. With --metadata the findings are ranked by table size")
 
     p = sub.add_parser("rules", help="List the lint rules (id, name, default severity, autofix)")
+    p.add_argument("rules", nargs="*", metavar="RULE", help="Explain only these rule ids (for example GV005 GM001)")
     p.add_argument("--format", choices=["text", "markdown", "json"], default="text",
                    help="Output format (default text; markdown = README table; --json = json)")
     p.add_argument("--family", choices=["scale", "migration", "dbt", "all"], default="scale",
@@ -309,7 +394,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("fix", help="Rewrite SQL to be cheaper, and say if the rows stay exactly the same")
     p.add_argument("sql", nargs="*", help="SQL text, '-' to read stdin, or .sql files and folders with --check/--write")
-    p.add_argument("-f", "--file", help="Read the SQL from a file")
+    p.add_argument("-f", "--file", help="Read the SQL from a file, or '-' for stdin")
     p.add_argument("--check", action="store_true", help="Files: exit 2 when a same-rows rewrite exists (CI)")
     p.add_argument("--write", action="store_true", help="Files: apply same-rows rewrites in place")
     p.add_argument("--dialect", default=None, choices=sorted(DIALECTS),
@@ -346,6 +431,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("run", help="Run the full query inside the budget")
     _add_sql_args(p)
     p.add_argument("--max-rows", type=int, default=None)
+    p.add_argument("--format", choices=["receipt", "csv", "jsonl"], default="receipt",
+                   help="Output format: receipt (default), or the preview rows as csv / jsonl")
+    p.add_argument("-o", "--output", metavar="PATH", help="Write the output (preview or receipt) to PATH")
     p.add_argument("--allow-write", action="store_true", help="Allow CREATE/INSERT ... SELECT "
                                                              "(the connection must allow it too)")
 
@@ -355,17 +443,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=20, help="Maximum receipts to list (default: 20)")
     p.add_argument("--status", help="Only list receipts with this status, e.g. needs_approval")
     p.add_argument("--action", help="Only list receipts with this action, e.g. run or rehearse")
-    p.add_argument("--format", choices=["markdown", "json"], default="markdown")
+    p.add_argument("--format", choices=["markdown", "json", "html"], default="markdown")
     p.add_argument("-o", "--output", metavar="PATH", help="Also write the receipt (in --format) to PATH")
 
-    p = sub.add_parser("approve", help="(Human) approve a run that is over the auto-approve limit")
-    p.add_argument("receipt_id")
-    p.add_argument("--note", default="")
+    p = sub.add_parser("approve", help="(Human) approve a run, or --list pending approval requests")
+    p.add_argument("receipt_id", nargs="?", help="Receipt ID to approve (omit when using --list)")
+    p.add_argument("--list", action="store_true", help="List pending approval requests instead of approving one")
+    p.add_argument("--note", default=None, help="Optional note recorded on the approval")
 
     p = sub.add_parser("demo", help="Create a demo DuckDB database (5M events) to try Gulliver")
     p.add_argument("path", nargs="?", default="gulliver_demo.duckdb")
     p.add_argument("--overwrite", action="store_true", help="Replace PATH if it already exists")
     p.add_argument("--events", type=int, default=5_000_000, help="Number of generated events (default: 5000000)")
+    p.add_argument("--seed", type=int, default=0, help="Seed for the generated rows (default: 0)")
 
     def models_args(p: argparse.ArgumentParser, dialect_choices: list[str] | None = None) -> None:
         p.add_argument("--models", help="Folder with SQL models (*.sql, dbt-style refs allowed)")
@@ -391,9 +481,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("translate", help="Translate SQL between dialects")
     _add_sql_args(p)
-    p.add_argument("--to", required=True, dest="to_dialect", choices=["duckdb", "postgres", "bigquery", "snowflake"])
-    p.add_argument("--from", dest="from_dialect", default="duckdb",
-                   choices=["duckdb", "postgres", "bigquery", "snowflake"])
+    from .features import TRANSLATE_DIALECTS
+
+    p.add_argument("--to", required=True, dest="to_dialect", choices=list(TRANSLATE_DIALECTS))
+    p.add_argument("--from", dest="from_dialect", default="duckdb", choices=list(TRANSLATE_DIALECTS))
     p.add_argument("--check", action="store_true", help="Preflight the result on the connection (-c)")
     p.add_argument("-o", "--output", metavar="PATH",
                    help="Write the translated SQL to PATH (still prints the warnings)")
@@ -404,6 +495,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--key", required=True, help="Key column(s), comma-separated")
     p.add_argument("--right-connection", help="Connection for the right side, if different")
     p.add_argument("--columns", help="Only compare these columns (comma-separated)")
+    p.add_argument("--format", choices=["receipt", "markdown"], default="receipt",
+                   help="Show the full receipt (default) or a short Markdown table for a pull request")
+    p.add_argument("-o", "--output", metavar="PATH", help="Write the diff in the selected format to PATH")
 
     p = sub.add_parser("incremental", help="Can this full-rebuild model be incremental? Generates the SQL")
     _add_sql_args(p)
@@ -434,6 +528,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--samples", type=int, choices=range(21), default=0,
                    help="Up to N offending values per failed unique/accepted/range/relationship check "
                         "(0-20; extra gated queries)")
+    p.add_argument("--format", choices=["receipt", "junit"], default="receipt",
+                   help="Show the usual receipt or JUnit XML for CI (default: receipt)")
+    p.add_argument("-o", "--output", metavar="PATH", help="Write the report to PATH")
 
     p = sub.add_parser("selftest", help="Check Gulliver itself: 'security' runs the bypass test set and the sandbox")
     p.add_argument("suite", choices=["security"])
@@ -448,7 +545,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("report", help="Cost report: spend, forecast, accuracy, what rewrites really saved")
     p.add_argument("--days", type=int, default=30, help="How many days back, today included (default 30)")
     p.add_argument("--limit", type=int, default=10, help="Rows per table (default 10)")
-    p.add_argument("--format", choices=["markdown", "html"], default="markdown")
+    p.add_argument("--format", choices=["markdown", "html", "csv"], default="markdown")
     p.add_argument("-o", "--output", metavar="PATH", help="Write the report (in --format) to PATH")
 
     p = sub.add_parser("calibration", help="Compare rehearsal prediction ranges with real runs")
@@ -473,6 +570,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--rank-by", choices=["auto", "cost", "runtime", "bytes", "calls"], default="auto")
     p.add_argument("--dialect", default=None, choices=sorted(DIALECTS),
                    help="Dialect of the SQL in a file (default: connection's)")
+    p.add_argument("--format", choices=["text", "csv"], default="text",
+                   help="Output format (default text; csv = one row per query group)")
     p.add_argument("-o", "--output", metavar="PATH", help="Write the report to PATH")
 
     from .review import add_arguments as review_arguments
@@ -493,8 +592,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dialect", default=None, choices=sorted(DIALECTS),
                    help="duckdb, postgres, bigquery, snowflake, clickhouse or sqlite (default duckdb)")
 
-    p = sub.add_parser("tools", help="Print tool definitions for MCP, OpenAI or Gemini function calling")
-    p.add_argument("--format", choices=["mcp", "openai", "gemini"], default="mcp")
+    p = sub.add_parser("tools", help="Print tool definitions for MCP, OpenAI, Gemini or Anthropic function calling")
+    p.add_argument("--format", choices=["mcp", "openai", "gemini", "anthropic"], default="mcp")
     p.add_argument("--toolset", default="all",
                    help="all (default), lean, core, pipeline, or a comma list of core, pipeline and tool names")
 
@@ -528,7 +627,7 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         if args.command == "demo":
             from .demo import build_demo
 
-            return _emit(build_demo(args.path, events=args.events, overwrite=args.overwrite), args.json)
+            return _emit(build_demo(args.path, events=args.events, overwrite=args.overwrite, seed=args.seed), args.json)
         if args.command == "discover":
             from . import discover
 
@@ -683,14 +782,16 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                                   analyze=args.analyze, rank_by=args.rank_by, path=args.path, dialect=args.dialect,
                                   indexes=args.indexes)
             if not args.json:
-                text = workload.render_text(result)
+                use_csv = getattr(args, "format", "text") == "csv" and result.get("status") != "error" \
+                    and "top" in result
+                text = workload.render_csv(result) if use_csv else workload.render_text(result)
                 if getattr(args, "output", None):
                     # print(text) always appends a newline; write that exact UTF-8
                     to_write = text if text.endswith("\n") else text + "\n"
                     _write_output(args, to_write)
                     print(f"Wrote {args.output}")
                 else:
-                    print(text)
+                    print(text, end="" if text.endswith("\n") else "\n")
                 return EXIT.get(str(result.get("status")), 1)
             return _emit(result, args.json)
         if args.command in ("snapshot", "drift", "translate", "diff", "incremental", "check"):
@@ -711,6 +812,14 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                 result = features.diff(settings, args.left, args.right, csv(args.key) or [], connection=conn,
                                        right_connection=args.right_connection, columns=csv(args.columns),
                                        values=args.values, profile=args.profile)
+                if result["status"] in ("ok", "warn") and (args.output or args.format == "markdown"):
+                    from . import diffing, receipts
+
+                    text = (diffing.render_markdown if args.format == "markdown" else receipts.render_markdown)(result)
+                    _write_output(args, text)
+                    if not args.json:
+                        print(f"Wrote {args.output}" if args.output else text, end="\n" if args.output else "")
+                        return EXIT[result["status"]]
             elif args.command == "incremental":
                 result = features.incremental(settings, _read_sql(args), connection=conn,
                                               time_column=args.time_column, unique_key=csv(args.unique_key),
@@ -747,6 +856,7 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                                             max_change_pct=args.max_change, samples=args.samples,
                                             max_null=args.max_null, relationships=args.relationships,
                                             anomaly=args.anomaly)
+                return _emit_check(args, result)
             return _emit(result, args.json)
         if args.command == "calibration":
             from .calibration import calibration, render_calibration
@@ -762,7 +872,10 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             result = cost_report.cost_report(settings, days=args.days, limit=args.limit)
             if result.get("status") != "ok":
                 return _emit(result, args.json)
-            text = (cost_report.render_html if args.format == "html" else cost_report.render_markdown)(result)
+            if args.format == "csv":
+                text = cost_report.render_csv(result)
+            else:
+                text = (cost_report.render_html if args.format == "html" else cost_report.render_markdown)(result)
             _write_output(args, text)
             if args.json:
                 return _emit(result, True)
@@ -837,6 +950,21 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         elif args.command == "run":
             result = core.run(settings, _read_sql(args), connection=conn, max_rows=args.max_rows,
                               allow_write=args.allow_write)
+            if (getattr(args, "format", "receipt") in ("csv", "jsonl") and not args.json
+                    and result.get("status") in ("ok", "warn")):
+                from .receipts import render_preview
+
+                text = render_preview(result, args.format)
+                _write_output(args, text)
+                if not args.output:
+                    print(text, end="")
+                if result.get("receipt_id"):
+                    print(f"receipt: {result['receipt_id']}", file=sys.stderr)
+                return EXIT.get(str(result.get("status")), 1)
+            if args.output and result.get("action"):   # not the rows: the receipt, or why there are none
+                from .receipts import render_markdown
+
+                _write_output(args, render_markdown(result))
         elif args.command == "receipt":
             if args.list:
                 if args.receipt_id != "latest":
@@ -856,10 +984,20 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                 result = core.get_receipt(settings, args.receipt_id, fmt=args.format)
                 if result.get("status") == "ok":
                     text = (result["markdown"] if args.format == "markdown"
+                            else result["html"] if args.format == "html"
                             else json.dumps(result["receipt"], indent=2, default=str) + "\n")
                     _write_output(args, text)
         elif args.command == "approve":
-            result = core.approve(settings, args.receipt_id, note=args.note)
+            if args.list:
+                if args.receipt_id is not None:
+                    parser.error("approve --list does not take a receipt ID")
+                if args.note is not None:
+                    parser.error("approve --list does not take --note")
+                result = core.list_pending_approvals(settings, connection=conn)
+            else:
+                if not args.receipt_id:
+                    parser.error("provide a receipt ID, or use --list to list pending approvals")
+                result = core.approve(settings, args.receipt_id, note=args.note or "")
         else:  # pragma: no cover - argparse guards this
             parser.error(f"unknown command {args.command}")
             return 2

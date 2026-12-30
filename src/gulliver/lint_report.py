@@ -11,11 +11,12 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import re
+import sys
 from typing import Any
 from urllib.parse import quote
-from xml.sax.saxutils import quoteattr as _quoteattr
 
 from . import __version__
 from .cli import write_output_file
@@ -81,6 +82,61 @@ RULE_DOCS: dict[str, tuple[str, str, str, str]] = {
               "Move it to WHERE: the engine then filters rows before it groups them.", "none"),
     "GV020": ("warn", "An equality or inequality comparison with literal NULL gives NULL, never true.",
               "Use IS NULL / IS NOT NULL (or IS NOT DISTINCT FROM if you want NULL = NULL to match).", "none"),
+    "GV021": ("info",
+              'A function or cast wraps one side of a JOIN equality, so clustering, indexes '
+              'and statistics on that side cannot be used.',
+              'Compare the raw columns, cast the smaller side, or fix the column type upstream.', 'none'),
+    "GV022": ("warn", "A WHERE branch is always true: an OR with a constant true (1=1, TRUE), or a column "
+                      "compared with itself (amount = amount). Every row comes back and the query looks filtered.",
+              "Remove the always-true OR branch or use AND. For x = x use x IS NOT NULL if you mean to drop NULLs.",
+              "none"),
+    "GV023": ("warn", 'Two contradictory comparisons on one column in the same AND filter can never match a row.',
+              'Remove the contradictory condition, or check the values you compare.', 'none'),
+    "GV024": ("info", "LIMIT with a non-zero OFFSET but no ORDER BY can return rows in a different order on "
+                      "each run, so pages repeat or skip rows.",
+              "ORDER BY a unique key, or page with keyset pagination (WHERE id > <last id> ORDER BY id LIMIT n).",
+              "none"),
+    "GV025": ("warn", "ROW_NUMBER, RANK, DENSE_RANK, LAG, LEAD, FIRST_VALUE or LAST_VALUE use a window "
+                      "without ORDER BY, so the engine picks an arbitrary row.",
+              "Add ORDER BY inside OVER (...) (or use a named window that has one).", "none"),
+    "GV026": ("warn",
+              'A WHERE condition on the right table of a LEFT JOIN, compared with =, >, < or '
+              'IN, is never true for NULL and turns the join into an inner join.',
+              'Move the condition into the ON clause, or use an INNER JOIN if that is what you '
+              'mean.', 'none'),
+    "GV027": ("info",
+              'BETWEEN two date-only literals on a timestamp column stops at midnight at the '
+              'start of the upper date, so the last day is lost.',
+              'Use a half-open range: ts >= start AND ts < the day after the end.', 'none'),
+    "GV028": ("info", "An IN list with 500 or more literal values is slow to plan, can pass the engine's size "
+                      "limit and fills the context.",
+              "Join with the query that gave the ids, or use IN (SELECT ...).", "none"),
+    "GV029": ("info",
+              'A LEFT JOIN whose right table is not used in the output, filters or group only '
+              'costs a scan and can multiply rows.',
+              'Remove the LEFT JOIN if nothing in the result needs it.', 'none'),
+    "GV030": ("info", 'A WITH part that no later part or the main query reads still costs work and forces readers to skip it.',
+              'Remove the unused WITH part.', 'none'),
+    "GV031": ("warn",
+              'A recursive CTE whose recursive part has no WHERE, LIMIT or second table never '
+              'stops by itself and burns the whole budget.',
+              'Add a depth column and a WHERE condition such as WHERE depth < 100.', 'none'),
+    "GV032": ("warn",
+              'A BigQuery wildcard table name ending in * reads every matching table unless '
+              'the query filters on _TABLE_SUFFIX.',
+              "Add WHERE _TABLE_SUFFIX BETWEEN '20260101' AND '20260131' (or another suffix "
+              'filter).', 'none'),
+    "GV033": ("info",
+              'An OR of equalities on different columns usually cannot use one index, so the '
+              'engine may read the whole table.',
+              'Split it into two queries with UNION ALL (add AND <first column> IS DISTINCT '
+              'FROM <first value> to the second half, because a row that matches both would '
+              'come back twice).', 'none'),
+    "GV034": ("info",
+              'DISTINCT inside the subquery of IN or EXISTS only removes duplicates that the '
+              'membership test ignores.',
+              'Remove DISTINCT from the subquery: the engine then avoids a sort or hash of the '
+              'duplicate keys.', 'mode=all (same rows)'),
     "GV900": ("warn", "Gulliver could not parse a statement (dialect, or dbt Jinja it cannot render), so it was not "
                       "checked. Only in file lint.", "Set the dialect, or simplify the Jinja.", "none"),
     "GV901": ("warn", "A `gulliver: ignore` comment that ignores nothing: always for an unreadable rule list "
@@ -428,49 +484,18 @@ def to_gitlab(result: dict[str, Any]) -> str:
 
 
 def to_junit(result: dict[str, Any]) -> str:
+    from .junit import Report
+
+    report = Report("gulliver lint")
     fail_on = result.get("fail_on", "error")
-    suites = []
-    total = failures = 0
     for r in _results(result):
-        cases = []
-        suite_failures = 0
+        if not r.findings:
+            report.add(r.path, "gulliver lint")
         for f in r.findings:
-            name = quoteattr(f"{f.rule} {f.name} (line {f.line}, col {f.col})")
+            name = f"{f.rule} {f.name} (line {f.line}, col {f.col})"
             body = f"{f.path}:{f.line}:{f.col}: {f.severity} {f.rule} {f.name}: {f.message} Fix: {f.fix}"
-            if fails(f.severity, fail_on):
-                suite_failures += 1
-                cases.append(f'    <testcase classname={quoteattr(r.path)} name={name}>\n'
-                             f'      <failure type={quoteattr(f.severity)} message={quoteattr(f.message)}>'
-                             f'{_xml_text(body)}</failure>\n    </testcase>')
-            else:
-                cases.append(f'    <testcase classname={quoteattr(r.path)} name={name}>\n'
-                             f'      <system-out>{_xml_text(body)}</system-out>\n    </testcase>')
-        if not cases:
-            cases.append(f'    <testcase classname={quoteattr(r.path)} name="gulliver lint"/>')
-        total += len(cases)
-        failures += suite_failures
-        suites.append(f'  <testsuite name={quoteattr(r.path)} tests="{len(cases)}" failures="{suite_failures}" '
-                      f'errors="0" skipped="0">\n' + "\n".join(cases) + "\n  </testsuite>")
-    head = (f'<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="gulliver lint" tests="{total}" '
-            f'failures="{failures}" errors="0">')
-    return "\n".join([head, *suites, "</testsuites>"])
-
-
-# Code points XML 1.0 forbids (C0 controls except tab, LF and CR, plus U+FFFE/U+FFFF), as a translate table.
-_XML_BAD = {cp: "\ufffd" for cp in (*range(0x00, 0x09), 0x0B, 0x0C, *range(0x0E, 0x20), 0xFFFE, 0xFFFF)}
-
-
-def _xml_safe(text: str) -> str:
-    """XML 1.0 forbids most control characters (a SQL literal can hold them): replace them with U+FFFD."""
-    return text.translate(_XML_BAD)
-
-
-def quoteattr(text: str) -> str:
-    return _quoteattr(_xml_safe(text))
-
-
-def _xml_text(text: str) -> str:
-    return _xml_safe(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            report.add(r.path, name, body, failure=f.severity if fails(f.severity, fail_on) else "", message=f.message)
+    return report.render()
 
 
 def render_fix_text(result: dict[str, Any]) -> str:
@@ -604,6 +629,28 @@ def cli_fix(args: Any) -> int:
 def cli_rules(args: Any) -> int:
     fmt = getattr(args, "format", None) or "text"
     family = getattr(args, "family", None) or "scale"
+    wanted = [r.upper() for r in (getattr(args, "rules", None) or [])]
+    if wanted:
+        all_rules = {r["rule"]: r for r in family_rules("all")}
+        selected = []
+        for rid in wanted:
+            if rid in all_rules:
+                selected.append(all_rules[rid])
+                continue
+            close = difflib.get_close_matches(rid, sorted(all_rules), n=1, cutoff=0.5)
+            hint = f" Did you mean {close[0]}?" if close else ""
+            print(f"gulliver rules: unknown rule {rid}.{hint}", file=sys.stderr)
+            return 2
+        if args.json or fmt == "json":
+            print(json.dumps({**rules_result(), "rules": selected}, indent=2))
+        else:
+            for r in selected:
+                print(f"{r['rule']}  {r['name']}  (default severity: {r['default_severity']})")
+                print(f"  what: {r['description']}")
+                if r.get("fix"):
+                    print(f"  fix:  {r['fix']}")
+                print(f"  docs: {r['help_uri']}")
+        return 0
     if family != "scale":  # GM (migration) and GP (dbt project) rules; the default output is unchanged
         items = family_rules(family)
         if args.json or fmt == "json":

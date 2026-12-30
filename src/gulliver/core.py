@@ -12,7 +12,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from . import __version__, adaptive, cancel, guard, reservations
+from . import __version__, adaptive, cancel, guard, identity, reservations
 from .config import ConfigError, Connection, Settings
 from .engines import Engine, EngineError, TableInfo, dialect_for, get_engine
 from .extrapolate import BANDS, Fit, fit_output_rows, fit_power_law, overall_confidence
@@ -789,7 +789,8 @@ def _run(settings: Settings, sql: str, connection: str | None, max_rows: int | N
             return finish("needs_approval",
                           f"Ask the human to approve: they run `gulliver approve {rid}` "
                           f"(cost {_fmt_usd(cost_for_gate)} is over the auto-approve limit "
-                          f"{_fmt_usd(budget.approval_over_usd)}). Then call gulliver_run again.")
+                          f"{_fmt_usd(budget.approval_over_usd)}). Then call gulliver_run again.",
+                          agent=identity.current().agent)
         pre["approval"] = approval
 
     preview_rows = max(0, min(int(max_rows) if max_rows is not None else budget.max_output_rows, budget.max_output_rows))
@@ -853,7 +854,7 @@ def _run(settings: Settings, sql: str, connection: str | None, max_rows: int | N
 
 # -- receipts and approvals ------------------------------------------------------------
 def get_receipt(settings: Settings, receipt_id: str, fmt: str = "markdown") -> dict[str, Any]:
-    from .receipts import render_markdown
+    from .receipts import render_html, render_markdown
 
     store = _store(settings)
     if receipt_id in ("latest", "last"):
@@ -865,6 +866,9 @@ def get_receipt(settings: Settings, receipt_id: str, fmt: str = "markdown") -> d
         return _error(f"No receipt '{receipt_id}'.", "Use the receipt_id returned by preflight, rehearse or run.")
     if fmt == "json":
         return {"status": "ok", "receipt": rec, "next_step": "Share it with the human if they asked for proof."}
+    if fmt == "html":
+        return {"status": "ok", "receipt_id": rec.get("receipt_id"), "html": render_html(rec),
+                "next_step": "Send this HTML page to the human if they asked for proof."}
     return {"status": "ok", "receipt_id": rec.get("receipt_id"), "markdown": render_markdown(rec),
             "next_step": "Show this markdown to the human."}
 
@@ -938,6 +942,72 @@ def list_receipts(settings: Settings, limit: int = 20, status: str | None = None
         result["message"] = message
 
     return result
+
+
+def _requester_for(rec: dict[str, Any]) -> str:
+    runaway = rec.get("runaway")
+    caller = rec.get("caller")
+    for candidate in (
+        rec.get("agent"),
+        runaway.get("agent") if isinstance(runaway, dict) else None,
+        caller.get("agent") if isinstance(caller, dict) else None,
+        rec.get("requester"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return identity.clean(candidate) or "unknown"
+    return "unknown"
+
+
+def _sql_one_line(sql: Any, limit: int = 80) -> str:
+    text = " ".join(str(sql or "").split())
+    text = "".join(c if c.isprintable() else " " for c in text)
+    if len(text) > limit:
+        return text[: limit - 3].rstrip() + "..."
+    return text
+
+
+def list_pending_approvals(settings: Settings, connection: str | None = None) -> dict[str, Any]:
+    """Return pending human approval requests (newest first) without mutating state or exposing row previews."""
+    from .store import APPROVAL_TTL, _parse_utc, _request_cost, iso
+
+    pending_receipts = _store(settings).pending_approvals(connection=connection)
+    items: list[dict[str, Any]] = []
+    for rec in pending_receipts:
+        created_dt = _parse_utc(rec.get("created_at"))
+        cost = _request_cost(rec)
+        reason = rec.get("reason")
+        if not reason and cost is not None:
+            reason = "cost"
+        items.append({
+            "receipt_id": rec.get("receipt_id"),
+            "created_at": rec.get("created_at"),
+            "expires_at": iso(created_dt + APPROVAL_TTL) if created_dt is not None else None,
+            "requester": _requester_for(rec),
+            "connection": rec.get("connection"),
+            "action": rec.get("action"),
+            "reason": reason,
+            "estimated_cost_usd": cost,
+            "sql_preview": _sql_one_line(rec.get("sql")),
+        })
+
+    if not items:
+        message = (f"No pending approvals for connection {connection!r}."
+                   if connection is not None else "No pending approvals.")
+        return {
+            "status": "ok",
+            "pending": [],
+            "count": 0,
+            "message": message,
+            "next_step": "Nothing to approve right now.",
+        }
+
+    first_id = items[0]["receipt_id"]
+    return {
+        "status": "ok",
+        "pending": items,
+        "count": len(items),
+        "next_step": f"gulliver approve {first_id}",
+    }
 
 
 def approve(settings: Settings, receipt_id: str, note: str = "") -> dict[str, Any]:

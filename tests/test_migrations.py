@@ -44,6 +44,28 @@ def rules_of(sql, dialect="postgres", **kw):
     ("UPDATE t SET a = 1", "GM012", "warn"),
     ("DELETE FROM t", "GM012", "warn"),
     ("TRUNCATE t", "GM012", "warn"),
+    ("GRANT SELECT ON orders TO PUBLIC", "GM021", "warn"),
+    ("GRANT ALL ON orders TO PUBLIC", "GM021", "error"),
+    ("CREATE OR REPLACE TABLE orders AS SELECT 1 AS id", "GM020", "warn"),
+    ("ALTER TABLE orders DISABLE TRIGGER ALL", "GM017", "error"),
+    ("SET session_replication_role = replica", "GM017", "error"),
+    ("CREATE TABLE IF NOT EXISTS orders (id serial primary key)", "GM019", "info"),
+    ("CREATE TABLE IF NOT EXISTS t (price money)", "GM018", "info"),
+    ("ALTER TABLE t ADD COLUMN IF NOT EXISTS code char(10)", "GM018", "info"),
+    ("REFRESH MATERIALIZED VIEW daily_sales", "GM016", "warn"),
+    ("LOCK TABLE orders IN ACCESS EXCLUSIVE MODE", "GM015", "warn"),
+    ("LOCK orders", "GM015", "warn"),
+    ("VACUUM FULL orders", "GM013", "error"),
+    ("VACUUM (FULL, ANALYZE) orders", "GM013", "error"),
+    ("CLUSTER orders", "GM013", "error"),
+    ("REINDEX TABLE orders", "GM013", "error"),
+    ("ALTER TABLE orders SET UNLOGGED", "GM022", "warn"),
+    ("ALTER TABLE orders SET LOGGED", "GM022", "warn"),
+    ("ALTER TABLE orders ADD COLUMN IF NOT EXISTS ref uuid DEFAULT gen_random_uuid()", "GM014", "warn"),
+    ("ALTER TABLE orders ADD COLUMN IF NOT EXISTS x bigserial", "GM014", "warn"),
+    ("ALTER TABLE orders DROP CONSTRAINT orders_pkey", "GM023", "warn"),
+    ("ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_fkey CASCADE", "GM023", "warn"),
+    ("ALTER TABLE orders ADD COLUMN IF NOT EXISTS note text", "GM024", "info"),
 ])
 def test_each_rule_fires(sql, rule, severity):
     found, result = rules_of(sql)
@@ -56,22 +78,150 @@ def test_each_rule_fires(sql, rule, severity):
     "ALTER TABLE t ADD COLUMN IF NOT EXISTS x int NOT NULL DEFAULT 0",
     "ALTER TABLE t ADD COLUMN IF NOT EXISTS x int",
     "ALTER TABLE t ADD COLUMN IF NOT EXISTS x int GENERATED ALWAYS AS IDENTITY NOT NULL",
-    "ALTER TABLE t ADD COLUMN IF NOT EXISTS id serial PRIMARY KEY",
     "CREATE INDEX CONCURRENTLY IF NOT EXISTS i ON t (a)",
     "DROP INDEX CONCURRENTLY IF EXISTS i",
     "ALTER TABLE t ADD CONSTRAINT fk FOREIGN KEY (a) REFERENCES u (id) NOT VALID",
     "ALTER TABLE t ALTER COLUMN a DROP NOT NULL",
     "CREATE TABLE IF NOT EXISTS t (a int NOT NULL)",
-    "CREATE OR REPLACE TABLE t (a int)",
     "CREATE TEMP TABLE scratch (a int)",
     "UPDATE t SET a = 1 WHERE id BETWEEN 1 AND 1000",
     "DELETE FROM t WHERE id < 10",
     "SELECT * FROM t",
     "SET lock_timeout = '5s'",
+    "CREATE TABLE IF NOT EXISTS t (a numeric, b varchar(10), c text, d timestamptz)",
+    "REFRESH MATERIALIZED VIEW CONCURRENTLY daily_sales",
+    "CREATE MATERIALIZED VIEW mv AS SELECT 1",
+    "VACUUM orders",
+    "VACUUM ANALYZE orders",
+    "REINDEX TABLE CONCURRENTLY orders",
+    "ALTER TABLE orders SET (fillfactor = 70)",
+    "ALTER TABLE t ADD COLUMN IF NOT EXISTS c timestamptz DEFAULT now()",
+    "CREATE TABLE IF NOT EXISTS t (id uuid DEFAULT gen_random_uuid())",
+    "ALTER TABLE orders ALTER COLUMN a DROP DEFAULT",
 ])
 def test_safe_forms_are_clean(sql):
+    if sql.startswith("ALTER TABLE"):
+        sql = "SET lock_timeout = '5s'; " + sql
     found, result = rules_of(sql)
     assert found == [] and result["status"] == "ok"
+
+
+def test_gm021_grant_to_public_rules():
+    found, result = rules_of("GRANT SELECT, UPDATE ON orders TO PUBLIC")
+    assert found == [("GM021", "error")]
+    assert "SELECT, UPDATE" in result["findings"][0]["message"]
+    found, result = rules_of("GRANT SELECT ON orders TO PUBLIC")
+    assert found == [("GM021", "warn")]
+    assert "orders" in result["findings"][0]["message"]
+    for sql in ("GRANT SELECT ON orders TO app_role", "REVOKE ALL ON orders FROM PUBLIC"):
+        found, result = rules_of(sql)
+        assert found == [] and result["status"] == "ok"
+
+
+def test_gm020_replace_table_rules():
+    for dialect in ("snowflake", "bigquery", "duckdb", "postgres"):
+        found, _ = rules_of("CREATE OR REPLACE TABLE orders AS SELECT 1 AS id", dialect)
+        assert found == [("GM020", "warn")]
+        found, _ = rules_of("CREATE OR REPLACE TABLE orders (id int)", dialect)
+        assert found == [("GM020", "warn")]
+    for sql in ("CREATE OR REPLACE VIEW v AS SELECT 1",
+                "CREATE OR REPLACE FUNCTION f() RETURNS int AS 'select 1' LANGUAGE sql",
+                "CREATE OR REPLACE TEMPORARY TABLE t (a int)"):
+        found, _ = rules_of(sql, "snowflake")
+        assert found == []
+
+
+def test_gm017_disabled_triggers_rules():
+    found, result = rules_of("ALTER TABLE orders DISABLE TRIGGER USER")
+    assert found == [("GM017", "warn")] and "orders" in result["findings"][0]["message"]
+    found, _ = rules_of("ALTER TABLE orders DISABLE TRIGGER trg")
+    assert found == [("GM017", "warn")]
+    assert rules_of("ALTER TABLE orders DISABLE TRIGGER ALL")[0] == [("GM017", "error")]
+    assert rules_of("SET LOCAL session_replication_role = 'replica'")[0] == [("GM017", "error")]
+    for sql in ("ALTER TABLE orders ENABLE TRIGGER ALL", "SET session_replication_role = DEFAULT"):
+        found, result = rules_of(sql)
+        assert found == [] and result["status"] == "ok"
+    # Postgres only
+    assert rules_of("ALTER TABLE orders DISABLE TRIGGER ALL", "snowflake")[0] == []
+
+
+def test_gm019_small_primary_key_rules():
+    found, result = rules_of("CREATE TABLE IF NOT EXISTS orders (id serial primary key)")
+    assert found == [("GM019", "info")] and "id" in result["findings"][0]["message"]
+    found, _ = rules_of("CREATE TABLE orders (id integer, PRIMARY KEY (id))")
+    assert found == [("GM006", "info"), ("GM019", "info")]
+    for sql in ("CREATE TABLE IF NOT EXISTS orders (id bigint primary key)",
+                "CREATE TABLE IF NOT EXISTS orders (id bigserial primary key)",
+                "CREATE TABLE IF NOT EXISTS orders (id uuid primary key)",
+                "CREATE TABLE IF NOT EXISTS orders (id text primary key)",
+                "CREATE TABLE IF NOT EXISTS orders (a int, b int, PRIMARY KEY (a, b))"):
+        found, _ = rules_of(sql)
+        assert found == []
+
+
+def test_risky_column_types():
+    result = migrations.lint_sql("CREATE TABLE IF NOT EXISTS t (id bigint primary key, price money, code char(10), "
+                                 "made timestamp)")
+    messages = [f["message"] for f in result["findings"]]
+    assert [(f["rule"], f["severity"]) for f in result["findings"]] == [("GM018", "info")] * 3
+    assert any("price" in m for m in messages) and any("code" in m for m in messages) \
+        and any("made" in m for m in messages)
+    found, _ = rules_of("ALTER TABLE t ADD COLUMN IF NOT EXISTS made timestamp")
+    assert ("GM018", "info") in found
+    assert [r for r, _ in rules_of("CREATE TABLE IF NOT EXISTS t (price money)", "snowflake")[0]] == []
+
+
+def test_blocking_view_refresh():
+    found, result = rules_of("REFRESH MATERIALIZED VIEW daily_sales WITH NO DATA")
+    assert ("GM016", "warn") in found
+    assert "WITH NO DATA" in result["findings"][0]["message"]
+    assert result["findings"][0]["table"] == "daily_sales"
+    assert rules_of("REFRESH MATERIALIZED VIEW daily_sales", "snowflake")[0] == []
+
+
+def test_explicit_table_lock():
+    found, result = rules_of("LOCK t IN SHARE MODE")
+    assert found == [("GM015", "warn")] and result["findings"][0]["table"] == "t"
+    found, _ = rules_of("LOCK TABLE t IN ROW SHARE MODE")
+    assert found == [("GM015", "info")]
+    assert rules_of("SELECT 'lock table orders' AS note")[0] == []
+    assert rules_of("SELECT 1 -- lock table orders")[0] == []
+    assert rules_of("LOCK TABLE orders", "snowflake")[0] == []
+
+
+def test_blocking_maintenance():
+    found, result = rules_of("VACUUM (FULL, ANALYZE) orders")
+    assert found == [("GM013", "error")] and result["findings"][0]["table"] == "orders"
+    assert rules_of("VACUUM orders")[0] == [] and rules_of("VACUUM orders")[1]["status"] == "ok"
+    assert rules_of("REINDEX TABLE orders", "snowflake")[0] == []
+
+
+def test_logged_switch_rewrite():
+    _, unlogged = rules_of("ALTER TABLE orders SET UNLOGGED")
+    assert "rows can be lost" in unlogged["findings"][0]["message"]
+    _, logged = rules_of("ALTER TABLE orders SET LOGGED")
+    assert "rows can be lost" not in logged["findings"][0]["message"]
+    assert rules_of("ALTER TABLE orders SET UNLOGGED", "snowflake")[0] == []
+
+
+def test_volatile_default():
+    for default in ("gen_random_uuid()", "uuid_generate_v4()", "random()", "clock_timestamp()", "nextval('s')"):
+        found, _ = rules_of(f"ALTER TABLE orders ADD COLUMN IF NOT EXISTS ref uuid DEFAULT {default}")
+        assert ("GM014", "warn") in found, default
+    for dtype in ("serial", "bigserial", "smallserial"):
+        found, _ = rules_of(f"ALTER TABLE orders ADD COLUMN IF NOT EXISTS id {dtype}")
+        assert ("GM014", "warn") in found, dtype
+    assert rules_of("ALTER TABLE orders ADD COLUMN IF NOT EXISTS x uuid DEFAULT gen_random_uuid()",
+                    "snowflake")[0] == []
+
+
+def test_drop_constraint():
+    _, result = rules_of("ALTER TABLE orders DROP CONSTRAINT orders_fkey")
+    assert result["findings"][0]["rule"] == "GM023" and "_fkey" in result["findings"][0]["message"]
+    found, result = rules_of("ALTER TABLE orders DROP CONSTRAINT orders_pkey; "
+                             "ALTER TABLE orders ADD CONSTRAINT orders_pkey PRIMARY KEY (id)")
+    gm023 = next(f for f in result["findings"] if f["rule"] == "GM023")
+    assert ("GM023", "info") in found and "adds a constraint" in gm023["message"]
 
 
 def test_new_table_in_the_same_migration_is_not_locked():
@@ -85,7 +235,7 @@ def test_new_table_in_the_same_migration_is_not_locked():
 
 def test_lock_rules_are_postgres_only():
     sql = "CREATE INDEX IF NOT EXISTS i ON t (a); ALTER TABLE t ALTER COLUMN a SET NOT NULL; ALTER TABLE t DROP COLUMN b"
-    assert [r for r, _ in rules_of(sql, "postgres")[0]] == ["GM002", "GM007", "GM003", "GM006"]
+    assert [r for r, _ in rules_of(sql, "postgres")[0]] == ["GM002", "GM007", "GM003", "GM024", "GM006"]
     assert [r for r, _ in rules_of(sql, "snowflake")[0]] == ["GM003", "GM006"]
     assert [r for r, _ in rules_of(sql, "bigquery")[0]] == ["GM003", "GM006"]
 
@@ -93,17 +243,23 @@ def test_lock_rules_are_postgres_only():
 def test_transactions():
     found, result = rules_of("BEGIN; ALTER TABLE a ADD COLUMN IF NOT EXISTS x int; "
                              "ALTER TABLE b ADD COLUMN IF NOT EXISTS y int; COMMIT")
-    assert found == [("GM010", "warn")] and "2 existing tables (a, b)" in result["findings"][0]["message"]
+    assert found == [("GM010", "warn"), ("GM024", "info")] \
+        and "2 existing tables (a, b)" in result["findings"][0]["message"]
     assert result["findings"][0]["statement"] == 1
     found, result = rules_of("START TRANSACTION; ALTER TABLE a ADD COLUMN IF NOT EXISTS x int; "
                              "UPDATE a SET x = 1 WHERE id < 5; COMMIT;")
-    assert found == [("GM010", "warn")] and "rewrites data (statement 3)" in result["findings"][0]["message"]
-    # one table, no backfill: a short transaction
-    assert rules_of("BEGIN; ALTER TABLE a ADD COLUMN IF NOT EXISTS x int; COMMIT")[0] == []
+    assert found == [("GM010", "warn"), ("GM024", "info")] \
+        and "rewrites data (statement 3)" in result["findings"][0]["message"]
+    # one table, no backfill: a short transaction (and the info lock_timeout hint)
+    assert rules_of("BEGIN; ALTER TABLE a ADD COLUMN IF NOT EXISTS x int; COMMIT")[0] \
+        == [("GM024", "info")]
+    assert rules_of("SET lock_timeout = '5s'; BEGIN; ALTER TABLE a ADD COLUMN IF NOT EXISTS x int; COMMIT")[0] == []
     # the same statements without a transaction, and a transaction that never closes
-    assert rules_of("ALTER TABLE a ADD COLUMN IF NOT EXISTS x int; ALTER TABLE b ADD COLUMN IF NOT EXISTS y int")[0] == []
+    assert rules_of("ALTER TABLE a ADD COLUMN IF NOT EXISTS x int; ALTER TABLE b ADD COLUMN IF NOT EXISTS y int")[0] \
+        == [("GM024", "info")]
     assert rules_of("BEGIN; ALTER TABLE a ADD COLUMN IF NOT EXISTS x int; "
-                    "ALTER TABLE b ADD COLUMN IF NOT EXISTS y int")[0] == [("GM010", "warn")]
+                    "ALTER TABLE b ADD COLUMN IF NOT EXISTS y int")[0] \
+        == [("GM010", "warn"), ("GM024", "info")]
     found, _ = rules_of("BEGIN; CREATE INDEX CONCURRENTLY IF NOT EXISTS i ON t (a); COMMIT")
     assert found == [("GM011", "error")]
     assert rules_of("BEGIN; ROLLBACK TO SAVEPOINT s; COMMIT")[0] == []
@@ -181,7 +337,8 @@ def test_file_lint_detects_a_migration_file_and_never_goes_above_warn(tmp_path, 
     (tmp_path / "migrations" / "0001_add_x.sql").write_text(MIGRATION, encoding="utf-8")
     result = lint_paths(["migrations"], dialect="postgres")
     got = [(f["rule"], f["severity"], f["position"]["line"]) for f in result["findings"]]
-    assert sorted(got) == [("GM001", "warn", 2), ("GM006", "info", 2), ("GV001", "warn", 5), ("GV002", "warn", 5)]
+    assert sorted(got) == [("GM001", "warn", 2), ("GM006", "info", 2), ("GM024", "info", 2),
+                           ("GV001", "warn", 5), ("GV002", "warn", 5)]
     assert result["status"] == "warn" and result["failing"] == 0   # an error-level rule, capped: still passes
     assert [f["rule"] for f in result["ignored_findings"]] == ["GM002", "GM006"]
     off = lint_paths(["migrations"], dialect="postgres", config=LintConfig(migrations="off"))
@@ -193,9 +350,10 @@ def test_file_lint_asked_for_uses_full_severity_and_config(tmp_path, state, monk
     (tmp_path / "ddl.sql").write_text(MIGRATION, encoding="utf-8")
     on = lint_paths(["ddl.sql"], config=LintConfig(migrations="on"))
     assert ("GM001", "error") in [(f["rule"], f["severity"]) for f in on["findings"]] and on["status"] == "block"
-    config = lint_config_from_mapping({"migrations": True, "disable": ["GM001", "not-idempotent"],
+    config = lint_config_from_mapping({"migrations": True, "disable": ["GM001", "not-idempotent",
+                                                                  "missing-lock-timeout"],
                                        "severity": {"GM012": "error"}})
-    assert config.migrations == "on" and config.disable == {"GM001", "GM006"}
+    assert config.migrations == "on" and config.disable == {"GM001", "GM006", "GM024"}
     assert not [f for f in lint_paths(["ddl.sql"], config=config)["findings"] if f["rule"].startswith("GM")]
     with pytest.raises(ConfigError, match="migrations"):
         lint_config_from_mapping({"migrations": "sometimes"})
@@ -224,7 +382,7 @@ def test_cli(tmp_path, state, capsys, monkeypatch):
     assert json.loads(capsys.readouterr().out)["lint"] == []
     assert main(["rules", "--family", "migration", "--json"]) == 0
     listed = json.loads(capsys.readouterr().out)["rules"]
-    assert [r["rule"] for r in listed] == sorted(migrations.RULES) and len(listed) == 12
+    assert [r["rule"] for r in listed] == sorted(migrations.RULES) and len(listed) == len(migrations.RULES)
     assert main(["rules", "--family", "all", "--format", "markdown"]) == 0
     out = capsys.readouterr().out
     assert "| GV001 |" in out and "| GM012 | full-table-write | warn |" in out and "| GP001 |" in out
@@ -256,3 +414,53 @@ def test_mcp_tool(state):
     data = asyncio.run(call({"sql": "ALTER TABLE t ADD COLUMN x int NOT NULL"}))
     assert data["status"] == "block" and data["dialect"] == "postgres" and data["findings"][0]["rule"] == "GM001"
     assert asyncio.run(call({"sql": "CREATE INDEX IF NOT EXISTS i ON t (a)", "dialect": "snowflake"}))["status"] == "ok"
+
+
+@pytest.mark.parametrize("sql, table", [
+    ("VACUUM(FULL) orders", "orders"),
+    ('vacuum full verbose analyze public."Orders"', "public.orders"),
+    ("-- tidy up\nVACUUM FULL orders /* all of it */", "orders"),
+    ("CLUSTER VERBOSE orders USING ix", "orders"),
+    ("REINDEX (VERBOSE) TABLE public.orders", "public.orders"),
+    ("REINDEX INDEX ix", None),
+])
+def test_blocking_maintenance_spellings(sql, table):
+    found, result = rules_of(sql)
+    assert found == [("GM013", "error")] and result["findings"][0].get("table") == table
+
+
+@pytest.mark.parametrize("sql", [
+    "VACUUM (FULL off, ANALYZE) orders",
+    "REINDEX (CONCURRENTLY) TABLE orders",
+    "GRANT SELECT ON t TO public_reader",
+    "SET search_path = a, b",
+    "CREATE MATERIALIZED VIEW IF NOT EXISTS v AS SELECT 1 WITH NO DATA; REFRESH MATERIALIZED VIEW v",
+    "CREATE TABLE IF NOT EXISTS n (id bigint primary key); "
+    "ALTER TABLE n ADD COLUMN IF NOT EXISTS u uuid DEFAULT gen_random_uuid(); LOCK n; CLUSTER n USING x",
+])
+def test_postgres_commands_without_a_finding(sql):
+    found, result = rules_of(sql)
+    assert found == [] and "unchecked" not in result
+
+
+def test_lock_table_names_every_table():
+    _, result = rules_of("LOCK TABLE a, ONLY b IN SHARE ROW EXCLUSIVE MODE NOWAIT")
+    assert sorted(f["table"] for f in result["findings"]) == ["a", "b"]
+
+
+def test_grant_to_public_in_a_schema():
+    assert rules_of("GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO PUBLIC")[0] == [("GM021", "error")]
+    assert rules_of("GRANT USAGE ON SCHEMA public TO app, PUBLIC")[0] == [("GM021", "warn")]
+
+
+def test_small_primary_key_knows_the_type_and_the_engine():
+    sql = "CREATE TABLE IF NOT EXISTS t (id smallint PRIMARY KEY)"
+    assert "32,767" in rules_of(sql)[1]["findings"][0]["message"]
+    for dialect in ("sqlite", "snowflake", "bigquery"):  # a whole number is 64 bits or more there
+        assert rules_of("CREATE TABLE IF NOT EXISTS t (id integer PRIMARY KEY)", dialect)[0] == []
+
+
+def test_rewrites_follow_the_table_size():
+    def info(refs):
+        return {r: {"rows": 50} for r in refs}
+    assert migrations.lint_sql("VACUUM FULL tiny", "postgres", info)["findings"][0]["severity"] == "info"

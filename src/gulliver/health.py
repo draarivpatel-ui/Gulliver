@@ -31,6 +31,8 @@ RULES = {
     "GH012": "replication-lag",
     "GH013": "constraint-not-validated",
     "GH014": "table-without-primary-key",
+    "GH015": "autovacuum-off",
+    "GH016": "blocked-sessions",
 }
 MB = 1024 * 1024
 INT4_MAX = 2_147_483_647
@@ -263,11 +265,40 @@ def _no_primary_key(run: Run) -> list[dict[str, Any]]:
                "whether a column can be one.") for table, n in rows]
 
 
+def _autovacuum_off(run: Run) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    server = run("SELECT setting FROM pg_settings WHERE name = 'autovacuum'")
+    if server and server[0][0] == "off":
+        out.append(_f("GH015", "error", "server", "Autovacuum is off for the whole server: dead rows pile up and "
+                      "transaction ids can wrap around.", "ALTER SYSTEM SET autovacuum = 'on'; SELECT pg_reload_conf();"))
+    rows = run(f"""SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+        WHERE c.relkind IN ('r', 'm') AND {_USER}
+          AND EXISTS (SELECT 1 FROM unnest(c.reloptions) o
+                      WHERE o IN ('autovacuum_enabled=false', 'autovacuum_enabled=off', 'autovacuum_enabled=0'))
+        ORDER BY 1 LIMIT 100""")
+    return out + [_f("GH015", "warn", table, f"Autovacuum is switched off for {table}: dead rows pile up and the "
+                     "table gets slower.", f"ALTER TABLE {table} RESET (autovacuum_enabled);") for (table,) in rows]
+
+
+def _blocked_sessions(run: Run) -> list[dict[str, Any]]:
+    rows = run("""SELECT b.pid, b.state, extract(epoch FROM now() - b.query_start)::bigint, count(*)
+        FROM pg_stat_activity a CROSS JOIN LATERAL unnest(pg_blocking_pids(a.pid)) AS bp(pid)
+        JOIN pg_stat_activity b ON b.pid = bp.pid
+        GROUP BY b.pid, b.state, b.query_start ORDER BY count(*) DESC LIMIT 20""")
+    return [_f("GH016", "warn", f"pid {pid}",
+               f"Session {pid} ({state or 'unknown state'}, last statement {secs or 0}s ago) holds a lock that {waiting} "
+               "other session(s) wait for.",
+               # cancel only stops a statement that runs; an idle session keeps its locks until it ends
+               f"SELECT pg_{'terminate' if str(state).startswith('idle') else 'cancel'}_backend({pid});")
+            for pid, state, secs, waiting in rows]
+
+
 CHECKS: dict[str, Callable[[Run], list[dict[str, Any]]]] = {
     "invalid_indexes": _invalid_indexes, "duplicate_indexes": _duplicate_indexes, "unused_indexes": _unused_indexes,
     "foreign_keys": _foreign_keys, "connections": _connections, "transactions": _transactions,
     "wraparound": _wraparound, "dead_rows": _dead_rows, "statistics": _never_analyzed, "sequences": _sequences,
     "cache": _cache, "replication": _replication, "constraints": _constraints, "primary_keys": _no_primary_key,
+    "autovacuum": _autovacuum_off, "blocked_sessions": _blocked_sessions,
 }
 _ORDER = {"error": 0, "warn": 1, "info": 2}
 

@@ -1,7 +1,7 @@
 # Lint DDL and migrations: `gulliver lint --migrations`
 
 `gulliver lint` reads queries. A migration file is DDL, so until now every statement in it was "not a read,
-skipped". The migration rules (GM001-GM012) read those statements and report the patterns that take a table
+skipped". The migration rules (GM001-GM024) read those statements and report the patterns that take a table
 offline or lose data: a lock held for the whole rewrite, an index built while writes wait, a column that readers
 still use. Nothing is run; the SQL is only parsed.
 
@@ -44,8 +44,20 @@ metadata (free); no query runs.
 | GM010 | long-transaction | warn | one transaction locks several existing tables, or mixes DDL with a backfill |
 | GM011 | concurrently-in-transaction | error | `CREATE/DROP INDEX CONCURRENTLY` inside `BEGIN ... COMMIT` (Postgres): it fails |
 | GM012 | full-table-write | warn | `UPDATE` / `DELETE` without `WHERE`, or `TRUNCATE` |
+| GM013 | blocking-maintenance | error | `VACUUM FULL`, `CLUSTER` and non-concurrent `REINDEX` lock the whole table (Postgres) |
+| GM014 | volatile-default | warn | a new column with a volatile `DEFAULT` (`gen_random_uuid()`, `random()`, ...) or a `serial` type rewrites the table (Postgres) |
+| GM015 | explicit-table-lock | warn | `LOCK TABLE` in a migration (Postgres); light modes such as `ROW SHARE` are `info` |
+| GM016 | blocking-view-refresh | warn | `REFRESH MATERIALIZED VIEW` without `CONCURRENTLY` blocks readers (Postgres); with `NO DATA` it also empties the view |
+| GM017 | disabled-triggers | error | `DISABLE TRIGGER ALL` or `session_replication_role = replica` switches off foreign keys; `DISABLE TRIGGER USER` or a named trigger is a `warn` |
+| GM018 | risky-column-type | info | `money`, `char(n)` and `timestamp` without time zone in a new or added column: use `numeric`, `text`, `timestamptz` (Postgres) |
+| GM019 | small-primary-key | info | an `int` or `serial` primary key runs out at 2,147,483,647, a `smallint` at 32,767 (not on engines where a whole number is always 64 bits) |
+| GM020 | replace-table | warn | `CREATE OR REPLACE TABLE` drops the old table and its rows |
+| GM021 | grant-to-public | warn | `GRANT ... TO PUBLIC`: every user gets the rights (`error` for `ALL` and write rights) |
+| GM022 | logged-switch-rewrite | warn | `ALTER TABLE ... SET UNLOGGED` / `SET LOGGED` rewrites the table; unlogged also loses rows on a crash (Postgres) |
+| GM023 | drop-constraint | warn | `DROP CONSTRAINT` on an existing table; `info` when the same file adds a constraint on that table later |
+| GM024 | missing-lock-timeout | info | an `ALTER TABLE` on an existing table without `SET lock_timeout` first; reported once per file (Postgres) |
 
-The Postgres-only rules (GM002, GM007, GM008, GM011) run when the dialect is `postgres`. A table created in the
+The Postgres-only rules (GM002, GM007, GM008, GM011, GM013-GM018, GM022, GM024) run when the dialect is `postgres`. A table created in the
 same migration is empty, so the lock rules skip it.
 
 ## Example

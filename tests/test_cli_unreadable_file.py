@@ -1,7 +1,10 @@
 """Unreadable `-f/--file` paths must give a clean status:error, never a traceback (issue #250)."""
 
+import io
 import json
 import os
+import subprocess
+import sys
 import threading
 
 import pytest
@@ -83,3 +86,52 @@ def test_a_pipe_can_still_be_read(state, capsys, tmp_path):
     assert main(["translate", "-f", str(pipe), "--to", "bigquery", "--json"]) == 0
     writer.join()
     assert json.loads(capsys.readouterr().out)["sql"].lower().split() == ["select", "1", "as", "one"]
+
+
+@pytest.mark.parametrize("command", ["lint", "preflight", "fix", "run"])
+@pytest.mark.parametrize("file_flag", ["-f", "--file"])
+def test_sql_file_dash_matches_positional_stdin(command, file_flag, state, monkeypatch):
+    def invoke(args, name):
+        monkeypatch.setenv("GULLIVER_HOME", str(state / name))
+        result = subprocess.run(
+            [sys.executable, "-m", "gulliver.cli", command, "--json", *args],
+            input="select 1 as one\n", capture_output=True, text=True, check=False, timeout=30,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        data = json.loads(result.stdout)
+        data.pop("receipt_id", None)
+        data.pop("created_at", None)
+        if "actual" in data:
+            data["actual"].pop("runtime_s", None)
+        return data
+
+    expected = invoke(["-"], "positional")
+    assert expected["status"] == "ok"
+    assert invoke([file_flag, "-"], "file") == expected
+
+
+@pytest.mark.parametrize("sql_args", [["-"], ["-f", "-"], ["--file", "-"]])
+def test_explicit_stdin_without_pipe_reports_error(sql_args, state, capsys, monkeypatch):
+    class Terminal(io.StringIO):
+        def isatty(self):
+            return True
+
+        def read(self, *args):
+            pytest.fail("must not read from a terminal")
+
+    monkeypatch.setattr(sys, "stdin", Terminal())
+    assert main(["lint", "--json", *sql_args]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "error"
+    assert "stdin" in data["error"]
+    assert "pipe" in data["error"].lower()
+
+
+@pytest.mark.parametrize("command", ["lint", "preflight", "fix", "run"])
+def test_file_help_documents_stdin(command, capsys):
+    with pytest.raises(SystemExit) as exc:
+        main([command, "--help"])
+    assert exc.value.code == 0
+    help_text = capsys.readouterr().out
+    file_help = help_text.split("--file FILE", 1)[1].split("\n  -", 1)[0]
+    assert "stdin" in file_help

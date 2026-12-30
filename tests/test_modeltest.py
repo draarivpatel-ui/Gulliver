@@ -138,6 +138,43 @@ def test_only_small_csv_files_are_read(tmp_path, monkeypatch):
     assert twice["status"] == "error" and "twice" in twice["error"]
 
 
+
+@pytest.mark.parametrize(("case", "message"), [
+    ("missing", "Fixture file not found"),
+    ("directory", "Fixture path is a directory"),
+    ("invalid_utf8", "not UTF-8 text"),
+    ("permission", "Cannot read fixture file"),
+])
+def test_fixture_file_errors_are_clear(tmp_path, state, capsys, monkeypatch, case, message):
+    model = tmp_path / "model.sql"
+    model.write_text("select a from t", encoding="utf-8")
+    path = tmp_path / "t.csv"
+    if case == "directory":
+        path.mkdir()
+    elif case == "invalid_utf8":
+        path.write_bytes(b"a\n\xff\n")
+    elif case == "permission":
+        path.write_text("a\n1\n", encoding="utf-8")
+        import builtins
+        real_open = builtins.open
+
+        def blocked_open(file, *args, **kwargs):
+            if file == path:
+                raise PermissionError("denied")
+            return real_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(modeltest, "open", blocked_open, raising=False)
+    result = modeltest.for_agent("select a from t", given=[str(path)])
+    assert result["status"] == "error"
+    assert message in result["error"] and str(path) in result["error"]
+    assert "[Errno" not in result["error"]
+    assert result["next_step"]
+    assert main(["test", str(model), "--given", str(path), "--json"]) == 1
+    output = json.loads(capsys.readouterr().out)
+    assert output["error"] == result["error"]
+    assert output["next_step"] == result["next_step"]
+
+
 def test_other_dialects_are_translated_or_refused():
     r = run({"t": "a,ts\n1,2026-01-01 00:00:00\n"}, "a,d\n1,2026-01-01\n",
             sql="select a, date_trunc(ts, day) as d from `proj.ds.t`", dialect="bigquery")

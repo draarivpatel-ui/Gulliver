@@ -10,7 +10,9 @@ Every amount says where it comes from:
 
 from __future__ import annotations
 
+import csv
 import html
+import io
 import math
 import statistics
 from collections import defaultdict
@@ -255,6 +257,16 @@ def _headline(r: dict[str, Any]) -> list[tuple[str, str, str]]:
         ("Saved by rewrites", _fmt_signed(r["savings"]["measured_usd"]),
          f"measured; {_fmt_signed(r['savings']['estimated_usd'])} more against estimates"),
     ]
+
+
+def render_csv(r: dict[str, Any]) -> str:
+    """Spend per day as CSV, the most useful table for a spreadsheet."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(["day", "usd", "executions", "bytes", "seconds"])
+    for g in r.get("by_day") or []:
+        writer.writerow([g.get("day"), g.get("usd"), g.get("executions"), g.get("bytes"), g.get("seconds")])
+    return buf.getvalue()
 
 
 def render_markdown(r: dict[str, Any]) -> str:

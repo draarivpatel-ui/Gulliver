@@ -1,0 +1,13 @@
+# Set up to show both failures on the demo database. Paths are relative to this folder.
+default_connection = "local"
+
+[connections.local]
+engine = "duckdb"
+path = "demo.duckdb"
+
+[budget]
+max_bytes = 1000              # blocks the query (exit 2); 5000000 lets it pass
+
+[checks.events_volume]
+target = "events"
+min_rows = 1000000            # the demo has 100,000 rows, so the check fails (exit 4); 1000 lets it pass

@@ -38,9 +38,26 @@ RULES = {
     "GV018": "count-for-existence",
     "GV019": "having-on-group-column",
     "GV020": "null-comparison",
+    "GV021": "function-on-join-key",
+    "GV022": "always-true-filter",
+    "GV023": "always-false-filter",
+    "GV024": "limit-without-order",
+    "GV025": "unordered-row-number",
+    "GV026": "filtered-left-join",
+    "GV027": "timestamp-between",
+    "GV028": "very-long-in-list",
+    "GV029": "unused-join",
+    "GV030": "unused-cte",
+    "GV031": "endless-recursion",
+    "GV032": "wildcard-table-without-suffix",
+    "GV033": "or-across-columns",
+    "GV034": "distinct-in-semi-join",
 }
 
 DEEP_OFFSET_THRESHOLD = 10_000
+LONG_IN_LIST_THRESHOLD = 500
+
+WINDOW_RANKING_FUNCTIONS = (exp.RowNumber, exp.Rank, exp.DenseRank, exp.Lag, exp.Lead, exp.FirstValue, exp.LastValue)
 
 
 @dataclass
@@ -63,6 +80,25 @@ class Finding:
 AGG_TYPES = (exp.AggFunc,)
 COMPARISONS = (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Between, exp.In, exp.Like, exp.ILike)
 JOIN_EQUALITIES = (exp.EQ, exp.NullSafeEQ)
+
+
+def _is_true_constant(node: exp.Expression, dialect: str) -> bool:
+    """True for a literal true: TRUE, 1, or an equality of two identical integer literals."""
+    node = node.unnest()
+    if isinstance(node, exp.Boolean):
+        return bool(node.this)
+    if isinstance(node, exp.Literal):
+        if node.is_int:
+            try:
+                return int(node.this) != 0
+            except (TypeError, ValueError):
+                return False
+        return False
+    if isinstance(node, exp.EQ):
+        left, right = node.this.unnest(), node.expression.unnest()
+        return (isinstance(left, exp.Literal) and isinstance(right, exp.Literal)
+                and left.sql(dialect=dialect) == right.sql(dialect=dialect))
+    return False
 
 
 def _outer_select(tree: exp.Expression) -> exp.Select | None:
@@ -104,6 +140,14 @@ def _and_parts(node: exp.Expression) -> list[exp.Expression]:
     node = node.unnest()
     if isinstance(node, exp.And):
         return _and_parts(node.this) + _and_parts(node.expression)
+    return [node]
+
+
+def _or_parts(node: exp.Expression) -> list[exp.Expression]:
+    """The top-level OR parts of a condition, looking through parentheses."""
+    node = node.unnest()
+    if isinstance(node, exp.Or):
+        return _or_parts(node.this) + _or_parts(node.expression)
     return [node]
 
 
@@ -582,6 +626,294 @@ def lint(statement_tree: exp.Expression, dialect: str = "duckdb",
                 "Use IS NULL / IS NOT NULL (or IS NOT DISTINCT FROM if you want NULL = NULL to match).",
                 comparison)
 
+    # GV024 limit-without-order: LIMIT with a non-zero OFFSET and no ORDER BY gives random pages
+    for select in tree.find_all(exp.Select):
+        if select.args.get("limit") and select.args.get("offset") and not select.args.get("order"):
+            offset = select.args["offset"].expression
+            if isinstance(offset, exp.Literal) and offset.is_int:
+                try:
+                    if int(offset.this) == 0:
+                        continue
+                except (TypeError, ValueError):
+                    pass
+            add("GV024", "info",
+                "LIMIT with OFFSET but no ORDER BY can repeat or skip rows between pages.",
+                "ORDER BY a unique key, or page with keyset pagination: WHERE id > <last id> ORDER BY id LIMIT n.",
+                select.args["offset"])
+
+    # GV025 unordered-row-number: ranking window functions without ORDER BY pick an arbitrary row
+    for select in tree.find_all(exp.Select):
+        definitions = select.args.get("windows") or []
+        named = {d.this.name.lower(): bool(d.args.get("order"))
+                 for d in definitions if isinstance(d.this, exp.Identifier)}
+        for window in select.find_all(exp.Window):
+            if window.find_ancestor(exp.Select) is not select:
+                continue
+            if any(window is d for d in definitions):
+                continue
+            if not isinstance(window.this, WINDOW_RANKING_FUNCTIONS):
+                continue
+            if window.args.get("order"):
+                continue
+            alias = window.args.get("alias")
+            ref = getattr(alias, "name", str(alias) if alias else "").lower()
+            if ref and named.get(ref):
+                continue
+            function = window.this.sql(dialect=dialect)
+            add("GV025", "warn",
+                f"{function} uses a window without ORDER BY, so the engine picks an arbitrary row.",
+                "Add ORDER BY inside OVER (...) (or use a named window that has one) to make the result deterministic.",
+                window)
+
+    # GV028 very-long-in-list: an IN (...) list with 500 or more literal values
+    for node in tree.find_all(exp.In):
+        expressions = node.expressions or []
+        if not expressions:
+            continue
+        if any(isinstance(e, (exp.Subquery, exp.Select, exp.Query)) for e in expressions):
+            continue
+        count = sum(1 for e in expressions if isinstance(e, exp.Literal))
+        if count >= LONG_IN_LIST_THRESHOLD:
+            add("GV028", "info",
+                f"IN list with {count:,} values is slow to plan, can pass the engine's size limit and fills context.",
+                "Join with the query that gave the ids, or use IN (SELECT ...).", node)
+
+    # GV022 always-true-filter: a WHERE branch that cannot filter, such as 1=1 OR ... or x = x
+    for select in tree.find_all(exp.Select):
+        where = select.args.get("where")
+        if where is None:
+            continue
+        condition = where.this.unnest()
+        if isinstance(condition, exp.Or) and any(_is_true_constant(part, dialect) for part in _or_parts(condition)):
+            add("GV022", "warn",
+                "This WHERE has an OR branch that is always true, so the whole filter lets every row through.",
+                "Remove the always-true OR branch, or combine the conditions with AND.", where)
+        for comparison in where.find_all(exp.EQ):
+            if comparison.find_ancestor(exp.Select) is not select:
+                continue
+            left, right = comparison.this.unnest(), comparison.expression.unnest()
+            same_column = (isinstance(left, exp.Column) and isinstance(right, exp.Column)
+                           and left.sql(dialect=dialect).lower() == right.sql(dialect=dialect).lower())
+            if same_column:
+                column = left.sql(dialect=dialect)
+                add("GV022", "warn",
+                    f"{column} = {column} is true for every non-NULL row, so it filters nothing.",
+                    f"Use {column} IS NOT NULL if you mean to drop NULLs, or remove the condition.", comparison)
+
+    # GV023 always-false-filter: contradictory comparisons on one column in the top-level AND.
+    for select in tree.find_all(exp.Select):
+        where = select.args.get("where")
+        if where is None:
+            continue
+        contradiction = _always_false_condition(where.this)
+        if contradiction is not None:
+            add("GV023", "warn",
+                f"The filter can never be true: {contradiction}.",
+                "Remove the contradictory condition, or check the values you compare.", where.this)
+
+    # GV030 unused-cte: a WITH part that nothing reads.
+    for cte in _unused_ctes(tree):
+        add("GV030", "info",
+            f"CTE {cte.alias_or_name} is never read: the engine may still run it and readers must skip it.",
+            "Remove the unused WITH part.", cte)
+
+    # GV034 distinct-in-semi-join: DISTINCT inside IN (...) or EXISTS (...) is wasted work.
+    for node in tree.find_all(exp.In, exp.Exists):
+        sub = node.args.get("query") if isinstance(node, exp.In) else node.this
+        select = sub.this if isinstance(sub, exp.Subquery) and isinstance(sub.this, exp.Select) else (
+            sub if isinstance(sub, exp.Select) else None)
+        if select is None or not select.args.get("distinct"):
+            continue
+        if any(select.args.get(key) for key in ("limit", "offset", "fetch")) or select.args["distinct"].args.get("on"):
+            continue   # here DISTINCT decides which rows are left
+        add("GV034", "info",
+            f"DISTINCT inside {node.sql(dialect=dialect)} does not change the answer: "
+            "IN and EXISTS only test whether a value is there.",
+            "Remove DISTINCT from the subquery: the engine then avoids a sort or hash of the duplicate keys.",
+            node)
+
+    # GV026 filtered-left-join: WHERE on the right table turns a LEFT JOIN into an inner join.
+    for select in tree.find_all(exp.Select):
+        where = select.args.get("where")
+        if where is None:
+            continue
+        parts = _and_parts(where.this)
+        for join in select.args.get("joins") or []:
+            if (join.args.get("side") or "").upper() != "LEFT":
+                continue
+            alias = (join.this.alias_or_name or "").lower()
+            if not alias:
+                continue
+            for part in parts:
+                part = part.unnest()
+                if not isinstance(part, (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE,
+                                         exp.In, exp.Like, exp.ILike, exp.Between)):
+                    continue
+                cols = [c for c in part.find_all(exp.Column) if (c.table or "").lower() == alias]
+                if not cols or part.find(exp.Coalesce, exp.If) is not None:
+                    continue
+                add("GV026", "warn",
+                    f"WHERE filters {cols[0].sql(dialect=dialect)} from LEFT JOIN {alias}, "
+                    "which drops every unmatched LEFT JOIN row (its columns are NULL).",
+                    f"Move {part.sql(dialect=dialect)} into the ON clause, or use an INNER JOIN if that is what you mean.", part)
+
+    # GV027 timestamp-between: BETWEEN two date-only literals on a timestamp column loses the last day.
+    for between in tree.find_all(exp.Between):
+        col = between.this
+        if not isinstance(col, exp.Column):
+            continue
+        low, high = between.args.get("low"), between.args.get("high")
+        if not (isinstance(low, exp.Literal) and isinstance(high, exp.Literal)):
+            continue
+        if not (low.is_string and high.is_string):
+            continue
+        if not (_is_date_only(low.this) and _is_date_only(high.this)):
+            continue
+        col_type = _column_type(col, table_info)
+        if col_type:
+            if not any(tok in col_type.lower() for tok in ("timestamp", "datetime")):
+                continue
+        elif not _timestamp_like(col.name):
+            continue
+        add("GV027", "info",
+            f"{col.sql(dialect=dialect)} BETWEEN {low.sql(dialect=dialect)} AND {high.sql(dialect=dialect)} "
+            f"stops at midnight at the start of {high.this}, so rows on that last day are left out.",
+            f"Compare with a half-open range instead: {col.sql(dialect=dialect)} >= "
+            f"{low.sql(dialect=dialect)} AND {col.sql(dialect=dialect)} < <the day after {high.this}>.", between)
+
+    # GV033 or-across-columns: OR of equalities on different columns cannot use one index. BigQuery, Snowflake and
+    # ClickHouse have no index per column, so splitting the query would only scan twice.
+    for select in () if dialect in ("bigquery", "snowflake", "clickhouse") else tree.find_all(exp.Select):
+        where = select.args.get("where")
+        if where is None:
+            continue
+        parts = _or_parts(where.this)
+        if len(parts) < 2:
+            continue
+        cols: list[exp.Column] = []
+        ok = True
+        for part in parts:
+            part = part.unnest()
+            if not isinstance(part, exp.EQ):
+                ok = False
+                break
+            left, right = part.this, part.expression
+            if isinstance(left, exp.Column) and isinstance(right, exp.Literal):
+                cols.append(left)
+            elif isinstance(right, exp.Column) and isinstance(left, exp.Literal):
+                cols.append(right)
+            else:
+                ok = False
+                break
+        if not ok:
+            continue
+        keys = {(c.table.lower(), c.name.lower()) for c in cols}
+        if len(keys) < 2:
+            continue
+        names = ", ".join(c.sql(dialect=dialect) for c in cols)
+        add("GV033", "info",
+            f"OR over different columns ({names}) usually cannot use one index, so the engine may read the whole table.",
+            "Split it into two queries with UNION ALL (add AND <first column> IS DISTINCT FROM <first value> "
+            "to the second half, because a row that matches both would come back twice).", where.this)
+
+    # GV032 wildcard-table-without-suffix: BigQuery wildcard tables need a _TABLE_SUFFIX filter.
+    if dialect == "bigquery":
+        for table in tree.find_all(exp.Table):
+            if not (table.name or "").endswith("*"):
+                continue
+            suffix_used = any(
+                sel.args.get("where") is not None
+                and "_TABLE_SUFFIX" in sel.args["where"].sql(dialect=dialect).upper()
+                for sel in tree.find_all(exp.Select)
+            )
+            if suffix_used:
+                continue
+            add("GV032", "warn",
+                f"Wildcard table {table.sql(dialect=dialect)} reads every matching daily table "
+                "because _TABLE_SUFFIX is not filtered.",
+                "Add WHERE _TABLE_SUFFIX BETWEEN '20260101' AND '20260131' (or another suffix filter).", table)
+
+    # GV031 endless-recursion: recursive CTE with no stop in its recursive half.
+    for with_ in tree.find_all(exp.With):
+        if not with_.args.get("recursive"):
+            continue
+        for cte in with_.expressions:
+            name = (cte.alias_or_name or "").lower()
+            union = cte.this
+            if isinstance(union, exp.Subquery):
+                union = union.this
+            if not isinstance(union, exp.Union):
+                continue
+            recursive = union.expression
+            if not isinstance(recursive, exp.Select):
+                continue
+            if (recursive.args.get("where") or recursive.args.get("limit") or recursive.args.get("fetch")
+                    or union.args.get("limit") or union.args.get("fetch")):
+                continue
+            table_names = [t.name.lower() for t in recursive.find_all(exp.Table)]
+            if name not in table_names or any(t != name for t in table_names):
+                continue
+            add("GV031", "warn",
+                f"Recursive CTE {cte.alias_or_name} has no WHERE, LIMIT or second table in its recursive part, "
+                "so it only stops when the budget runs out.",
+                "Add a depth column and a WHERE condition such as WHERE depth < 100.", cte)
+
+    # GV029 unused-join: a LEFT JOIN whose right table nobody uses outside its ON.
+    for select in tree.find_all(exp.Select):
+        if any(_is_star_projection(p) for p in select.expressions):
+            continue
+        for join in select.args.get("joins") or []:
+            if (join.args.get("side") or "").upper() != "LEFT":
+                continue
+            alias = (join.this.alias_or_name or "").lower()
+            if not alias:
+                continue
+            used = False
+            for node in select.walk():
+                if not isinstance(node, exp.Column):
+                    continue
+                if node.find_ancestor(exp.Join) is join:
+                    continue
+                if (node.table or "").lower() == alias or not node.table:
+                    used = True
+                    break
+            if not used:
+                add("GV029", "info",
+                    f"LEFT JOIN {alias} is not used outside its ON condition: "
+                    "it costs a scan and can multiply rows.",
+                    f"Remove the LEFT JOIN {alias} if nothing in the result needs it.", join)
+
+    # GV021 function-on-join-key: a function or cast wraps one side of a JOIN equality.
+    for select in tree.find_all(exp.Select):
+        for join in select.args.get("joins") or []:
+            on = join.args.get("on")
+            if on is None:
+                continue
+            for cond in _top_and_parts(on):
+                if isinstance(cond, exp.Subquery):
+                    cond = cond.this
+                if not isinstance(cond, exp.EQ):
+                    continue
+                left, right = cond.this, cond.expression
+                hit = None
+                for wrapped, other in ((left, right), (right, left)):
+                    if not isinstance(wrapped, (exp.Func, exp.Cast)) or isinstance(wrapped, exp.Column):
+                        continue
+                    cols = [c for c in wrapped.find_all(exp.Column) if c.table]
+                    if not cols:
+                        continue
+                    other_cols = [c for c in other.find_all(exp.Column)]
+                    tables = {c.table.lower() for c in cols}
+                    if not any((c.table or "").lower() not in tables for c in other_cols):
+                        continue
+                    hit = cols[0]
+                    break
+                if hit is not None:
+                    add("GV021", "info",
+                        f"The join key {hit.sql(dialect=dialect)} is wrapped in a function or cast, "
+                        "so clustering, indexes and statistics on that side cannot be used.",
+                        "Compare the raw columns, cast the smaller side, or fix the column type upstream.", cond)
+
     # GV003 cartesian-join / GV008 non-equi-join
     for select in tree.find_all(exp.Select):
         where = select.args.get("where")
@@ -818,3 +1150,120 @@ def summarize(findings: list[Finding]) -> dict[str, int]:
     for f in findings:
         out[f.severity] += 1
     return out
+
+
+def _literal_number(node: exp.Expression) -> float | None:
+    node = node.unnest()
+    if isinstance(node, exp.Neg) and isinstance(node.this, exp.Literal) and node.this.is_number:
+        try:
+            return -float(node.this.this)
+        except (TypeError, ValueError):
+            return None
+    if isinstance(node, exp.Literal) and node.is_number:
+        try:
+            return float(node.this)
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _always_false_condition(condition: exp.Expression) -> str | None:
+    eqs: dict[tuple[str, str], list[tuple[str, exp.Column, exp.Literal]]] = {}
+    lower: dict[tuple[str, str], list[tuple[float, str, exp.Column, bool]]] = {}
+    upper: dict[tuple[str, str], list[tuple[float, str, exp.Column, bool]]] = {}
+    ops = {exp.GT: ">", exp.GTE: ">=", exp.LT: "<", exp.LTE: "<=", exp.EQ: "="}
+    flipped = {exp.GT: exp.LT, exp.GTE: exp.LTE, exp.LT: exp.GT, exp.LTE: exp.GTE, exp.EQ: exp.EQ}
+    for part in _and_parts(condition):
+        part = part.unnest()
+        if type(part) not in ops:
+            continue
+        left, right = part.this, part.expression
+        if isinstance(left, exp.Column) and isinstance(right, exp.Literal):
+            col, lit, op = left, right, type(part)
+        elif isinstance(right, exp.Column) and isinstance(left, exp.Literal):
+            col, lit, op = right, left, flipped[type(part)]
+        else:
+            continue
+        key = ((col.table or "").lower(), col.name.lower())
+        val_sql = lit.sql()
+        if op is exp.EQ:
+            seen = eqs.setdefault(key, [])
+            number = _literal_number(lit)
+            if seen and (number is None) != (_literal_number(seen[0][2]) is None):
+                continue   # '1' and 1: the engine casts one of them
+            if not any(v == val_sql or (number is not None and number == _literal_number(n)) for v, _, n in seen):
+                seen.append((val_sql, col, lit))
+            if len(seen) > 1:
+                return f"{col.sql()} is compared with {seen[0][0]} and {val_sql}"
+            continue
+        num = _literal_number(lit)
+        if num is None:
+            continue
+        if op in (exp.GT, exp.GTE):
+            lower.setdefault(key, []).append((num, val_sql, col, op is exp.GT))
+        else:
+            upper.setdefault(key, []).append((num, val_sql, col, op is exp.LT))
+    for key in set(lower) & set(upper):
+        for lv, ls, col, lstrict in lower[key]:
+            for uv, us, _, ustrict in upper[key]:
+                if lv > uv or (lv == uv and (lstrict or ustrict)):
+                    return f"{col.sql()} is above {ls} and below {us}"
+    return None
+
+
+def _unused_ctes(tree: exp.Expression) -> list[exp.CTE]:
+    ctes = [c for c in tree.find_all(exp.CTE) if c.alias_or_name]
+    names = {c.alias_or_name.lower(): c for c in ctes}
+    if not names:
+        return []
+    writes = {n for n, c in names.items()
+              if c.this.find(exp.Insert, exp.Update, exp.Delete, exp.Merge) is not None}
+    inside = {id(t) for c in names.values() for t in c.this.find_all(exp.Table)}
+    main_refs = {t.name.lower() for t in tree.find_all(exp.Table)
+                 if id(t) not in inside and t.name.lower() in names}
+    graph = {n: {t.name.lower() for t in c.this.find_all(exp.Table) if t.name.lower() in names}
+             for n, c in names.items()}
+    used = set(main_refs)
+    changed = True
+    while changed:
+        changed = False
+        for name in list(used):
+            for dep in graph.get(name, ()):
+                if dep not in used:
+                    used.add(dep)
+                    changed = True
+    return [c for n, c in names.items() if n not in used and n not in writes]
+
+
+def _is_date_only(text: str) -> bool:
+    return len(text) == 10 and text[4] == "-" and text[7] == "-" and text.replace("-", "").isdigit()
+
+
+def _timestamp_like(name: str) -> bool:
+    low = name.lower()
+    if low.endswith("_date") or low.endswith("_day") or low == "date":
+        return False
+    if low in ("ts", "timestamp") or low.endswith(("_ts", "_at", "_time")):
+        return True
+    return "timestamp" in low
+
+
+def _column_type(col: exp.Column, table_info: dict[str, dict] | None) -> str | None:
+    if not table_info:
+        return None
+    for info in table_info.values():
+        for c in (info or {}).get("columns") or []:
+            if str(c.get("name", "")).lower() == col.name.lower():
+                typ = str(c.get("type", ""))
+                if typ:
+                    return typ
+    return None
+
+
+def _top_and_parts(node: exp.Expression) -> list[exp.Expression]:
+    node = node.unnest()
+    if isinstance(node, exp.Paren) and node.this is not None:
+        return _top_and_parts(node.this)
+    if isinstance(node, exp.And):
+        return _top_and_parts(node.this) + _top_and_parts(node.expression)
+    return [node]

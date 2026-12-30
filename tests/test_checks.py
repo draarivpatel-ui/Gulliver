@@ -1,8 +1,13 @@
+import json
+import xml.etree.ElementTree as ET
+
 import pytest
 
 from gulliver.checks import parse_spec
+from gulliver.cli import main
 from gulliver.core import UsageError
 from gulliver.features import check
+from gulliver.junit import check_junit
 
 
 def _bounds(text):
@@ -198,3 +203,73 @@ def test_not_null_accept_valid_columns():
     spec = parse_spec(not_null=["a, b"])
 
     assert spec.not_null == ["a", "b"]
+
+
+def test_check_junit_passes_on_stdout(demo_db, state, capsys):
+    assert main(["--dsn", demo_db, "check", "events", "--unique", "event_id", "--format", "junit"]) == 0
+    root = ET.fromstring(capsys.readouterr().out)
+    assert root.tag == "testsuites" and root.get("tests") == "2" and root.get("failures") == "0"
+    suite, = root.findall("testsuite")
+    assert suite.get("name") == "events"
+    assert [c.get("name") for c in suite.findall("testcase")] == ["row_count", "unique on event_id"]
+    assert root.find(".//failure") is None
+
+
+def test_check_junit_failure_writes_escaped_receipt_detail(demo_db, state, tmp_path, capsys):
+    path = tmp_path / "checks.xml"
+    assert main(["--dsn", demo_db, "check", "events", "--accepted", "event_type=a<&b",
+                 "--format", "junit", "-o", str(path)]) == 4
+    assert not capsys.readouterr().out
+    xml = path.read_text(encoding="utf-8")
+    assert "a&lt;&amp;b" in xml
+    root = ET.fromstring(xml)
+    assert root.get("failures") == root.find("testsuite").get("failures") == "1"
+    failure, = root.findall("testsuite/testcase/failure")
+    assert failure.text == failure.get("message") == "failing_rows=400000, values=['a<&b']"
+
+
+def test_check_junit_warn_keeps_the_message_without_failing():
+    result = {"target": 'a<&"b', "status": "warn", "checks": [
+        {"check": "freshness", "column": "ts", "status": "warn", "message": "almost\x01 late & stale"},
+    ]}
+    root = ET.fromstring(check_junit(result))
+    assert root.find("testsuite").get("name") == result["target"]
+    assert root.get("failures") == root.get("errors") == "0"
+    assert "almost\ufffd late & stale" in root.findtext("testsuite/testcase/system-out")
+
+
+def test_check_junit_anomaly_learning_is_visible(demo_db, state, capsys):
+    assert main(["--dsn", demo_db, "check", "users", "--anomaly", "--format", "junit"]) == 0
+    root = ET.fromstring(capsys.readouterr().out)
+    assert "Learning" in root.findtext(".//testcase[@name='anomaly_volume']/system-out")
+    assert root.get("failures") == "0"
+
+
+def test_check_junit_all_groups_configured_checks_by_table(demo_db, state, tmp_path, capsys):
+    (tmp_path / "gulliver.toml").write_text(
+        '[checks.ids]\ntarget = "events"\nunique = ["event_id"]\n'
+        '[checks.bad]\ntarget = "events"\nunique = ["user_id"]\n'
+        '[checks.users]\nunique = ["user_id"]\n', encoding="utf-8")
+    assert main(["--dsn", demo_db, "check", "--all", "--format", "junit"]) == 4
+    root = ET.fromstring(capsys.readouterr().out)
+    assert root.get("tests") == "6" and root.get("failures") == "1"
+    events, users = root.findall("testsuite")
+    assert (events.get("name"), events.get("tests"), events.get("failures")) == ("events", "4", "1")
+    assert (users.get("name"), users.get("tests"), users.get("failures")) == ("users", "2", "0")
+    assert events.find("testcase[@name='bad: unique on user_id']/failure") is not None
+    assert len({c.get("name") for c in events.findall("testcase")}) == 4
+
+
+def test_check_junit_reports_execution_errors(demo_db, state, capsys):
+    assert main(["--dsn", demo_db, "check", "events", "--unique", "missing_col", "--format", "junit"]) == 1
+    root = ET.fromstring(capsys.readouterr().out)
+    assert root.get("errors") == "1" and root.get("failures") == "0"
+    assert "missing_col" in root.findtext(".//error")
+
+
+def test_check_receipt_file_preserves_json_stdout(demo_db, state, tmp_path, capsys):
+    assert main(["--dsn", demo_db, "check", "users", "--unique", "user_id", "--format", "receipt",
+                 "--json", "--output", "checks.md"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    receipt = (tmp_path / "checks.md").read_text(encoding="utf-8")
+    assert result["receipt_id"] in receipt and "| unique | user_id | pass |" in receipt

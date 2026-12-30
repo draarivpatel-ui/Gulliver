@@ -29,6 +29,8 @@ hold personal data. A check that could not run (no permission, an older server) 
 | GH012 | `replication` | replicas that lag, and slots nobody reads that keep the write-ahead log |
 | GH013 | `constraints` | constraints added `NOT VALID` and never validated |
 | GH014 | `primary_keys` | tables of 10,000 rows or more without a primary key or unique index |
+| GH015 | `autovacuum` | tables with autovacuum switched off, or the whole server |
+| GH016 | `blocked_sessions` | sessions waiting for a lock, with the session that holds it |
 
 `status` is `fail` when a finding has severity `error`, `warn` when one has `warn`, and `ok` otherwise. The CLI exits
 with 4 on `fail`.

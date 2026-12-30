@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.9.0 - 2026-12-30
+
+Most of this release was made by contributors. Thank you @mbogdanov, @SuNeK9, @polatoglucem, @sanda-tt, @neilangelomartinez, @wakashegepromax and @draarivpatel-ui!
+
+### Added
+- 13 scale lint rules, 34 in total: function-on-join-key (GV021), always-true-filter (GV022), always-false-filter (GV023), limit-without-order (GV024), unordered-row-number (GV025), filtered-left-join (GV026), timestamp-between (GV027), very-long-in-list (GV028), unused-join (GV029), unused-cte (GV030), endless-recursion (GV031), wildcard-table-without-suffix (GV032) and or-across-columns (GV033). Thanks to @mbogdanov! (#426, #428, #429, #442, #463, #465, #472, #475, #476, #477, #480, #482, #483)
+- distinct-in-semi-join (GV034), and `gulliver fix` removes that `DISTINCT` with the same rows. Thanks to @mbogdanov! (#467, #491)
+- 12 migration rules (GM013-GM024): blocking maintenance, volatile defaults, explicit table locks, blocking view refreshes, disabled triggers, risky column types, small primary keys, replaced tables, grants to PUBLIC, logged switches, dropped constraints and a missing `lock_timeout`. Thanks to @mbogdanov! (#421, #422, #423, #425, #427, #430, #441, #445, #446, #448, #455, #458)
+- Result guard: tokens of SendGrid, Slack webhooks, Telegram, Databricks, Shopify, DigitalOcean, Linear, Notion, Docker Hub, HashiCorp Vault, Grafana, PlanetScale, Supabase, Postman and Airtable. Thanks to @mbogdanov! (#431-#440, #443, #444)
+- Result guard: national numbers with their own check digit: DNI and NIE, PESEL, CPF, AHV, rijksregisternummer, T.C. kimlik no, personnummer, Steuer-ID, NIR, codice fiscale, Aadhaar and henkilötunnus. Thanks to @mbogdanov! (#447, #449-#454, #456, #457, #487, #489, #490)
+- Result guard: column names for personal data in German, Spanish, French, Portuguese, Italian, Polish and Turkish; one-time codes, PINs and recovery codes; and the new categories `special` (health, religion and the like) and `location`. Thanks to @mbogdanov! (#464, #466, #468, #470, #471, #473, #474, #479, #481, #486)
+- `gulliver approve --list` shows the requests that wait for a human, with the price, who asked and the SQL. Thanks to @neilangelomartinez! (#493)
+- `gulliver diff --format markdown` writes a short table for a pull request, and `gulliver check --format junit` a report for the test tab of your CI, also with `--all`. Thanks to @SuNeK9! (#469, #501)
+- `gulliver run --format csv|jsonl`, `gulliver top` and `gulliver report --format csv`, `gulliver receipt --format html`, and `-o PATH` for each. Thanks to @mbogdanov! (#496, #499, #500)
+- `-f -` reads the SQL from standard input. Thanks to @sanda-tt! (#424)
+- `gulliver completion bash|zsh|fish`, "Did you mean" for a mistyped command or option, `gulliver rules GV005` explains one rule, `gulliver demo --seed N`, and `gulliver tools --format anthropic`. Thanks to @mbogdanov! (#459, #460, #461, #462, #497)
+- `gulliver translate` also knows ClickHouse, SQLite, MySQL, Redshift, Databricks, Trino and T-SQL. Thanks to @mbogdanov! (#503)
+- `gulliver health`: autovacuum that is switched off (GH015) and sessions that block others (GH016). Thanks to @mbogdanov! (#494, #495)
+- `motherduck://my_db` and `motherduck:my_db` work as addresses, and the token is never printed. Not tested with a real account yet. Thanks to @mbogdanov! (#488)
+- Three examples: a LangGraph agent that asks a human before an expensive run, a Pydantic AI agent, and an Airflow pipeline that stops on the budget or on a failed data check. Thanks to @mbogdanov! (#512, #513, #514)
+- Pages about `rehearse`, `fix`, `diff` and `check`, and the quick start in Spanish and German. Thanks to @mbogdanov! (#504-#507, #510, #517)
+- Pages about `incremental` and about budgets, approvals and receipts. Thanks to @SuNeK9 and @mbogdanov! (#508, #509, #511, #515)
+
+### Fixed
+- Null-safe equality counts as a join key: `where a.id is not distinct from b.id` is no longer reported as a join without a condition (GV003, which blocked the query), and `join ... on a.id is not distinct from b.id` no longer gets the non-equi-join warning (GV008). ClickHouse's `<=>` counts too. Thanks to @draarivpatel-ui! (#330)
+- Result guard: `mac_address` is an address of a machine, and contract, wallet and memory addresses are no street addresses. Thanks to @wakashegepromax and @mbogdanov, who both sent this fix! (#478, #492)
+- Result guard: the IMEI of a phone is not taken for a payment card. Thanks to @mbogdanov! (#484)
+- `gulliver test` says clearly when a CSV fixture is missing, a folder or not readable. Thanks to @polatoglucem! (#420)
+- Migration lint reads `CREATE MATERIALIZED VIEW ... WITH NO DATA`, and the severity of a rewrite follows the table size when that is known.
+
 ## 0.8.0 - 2026-12-29
 
 ### Changed

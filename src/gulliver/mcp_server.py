@@ -45,7 +45,7 @@ More tools for pipelines:
 - gulliver_impact: which models/columns break if a table or column changes (lineage over SQL models / dbt).
 - gulliver_drift: schema changes since the last snapshot, and the models they break.
 - gulliver_diff: prove two queries/tables return the same rows (after a refactor, migration or incremental change).
-- gulliver_translate: SQL between DuckDB, Postgres, BigQuery and Snowflake.
+- gulliver_translate: DuckDB, Postgres, BigQuery, Snowflake, ClickHouse, SQLite, MySQL, Redshift, Databricks, Trino, T-SQL.
 - gulliver_incremental: turn a full-rebuild model into an incremental one, with the rows it saves.
 - gulliver_check: data quality (unique, not null, accepted values, range, freshness, row count) in one scan.
 - gulliver_inspect with sensitive=true: which columns hold personal data or secrets, and the policy for each.
@@ -332,6 +332,10 @@ def _stamp_identity(server: Any) -> None:
 
 DIALECT = Annotated[Literal["duckdb", "postgres", "bigquery", "snowflake"],
                     Field(description="SQL dialect used to parse the models.")]
+TRANSLATE_DIALECT = Annotated[
+    Literal["duckdb", "postgres", "bigquery", "snowflake", "clickhouse", "sqlite", "mysql", "redshift",
+            "databricks", "trino", "tsql"],
+    Field(description="Source or target SQL dialect.")]
 MODELS = Annotated[str | None, Field(description="Folder with SQL models (*.sql, dbt-style refs allowed). "
                                                  "Use an absolute path.")]
 MANIFEST = Annotated[str | None, Field(description="Path to a dbt target/manifest.json (alternative to models_dir).")]
@@ -391,15 +395,16 @@ def _register_feature_tools(server: Any) -> None:
         return _guard(features.drift, connection=connection, models_dir=models_dir, manifest=manifest, save=save)
 
     @server.tool(name="gulliver_translate", annotations=READ_ONLY,
-                 description="Translate SQL between DuckDB, Postgres, BigQuery and Snowflake, with warnings for "
-                             "anything that may not carry over. With a connection of the target dialect it also "
-                             "preflights the result there. Otherwise no database is used. Use it for migrations "
-                             "between engines; check the warnings before trusting the result, and use gulliver_diff "
-                             "to compare the rows on both engines.")
+                 description="Translate SQL between DuckDB, Postgres, BigQuery, Snowflake, ClickHouse, SQLite, MySQL, "
+                             "Redshift, Databricks, Trino and T-SQL, with warnings for anything that may not carry "
+                             "over. With a connection of the target dialect it also preflights the result there. "
+                             "Otherwise no database is used. Use it for migrations between engines; check the "
+                             "warnings before trusting the result, and use gulliver_diff to compare the rows on both "
+                             "engines.")
     def gulliver_translate(
         sql: SQL,
-        to_dialect: DIALECT,
-        from_dialect: DIALECT = "duckdb",
+        to_dialect: TRANSLATE_DIALECT,
+        from_dialect: TRANSLATE_DIALECT = "duckdb",
         connection: CONNECTION = None,
     ) -> ToolResult:
         if connection:
@@ -575,7 +580,7 @@ def _register_ddl_and_test_tools(server: Any) -> None:
                  description="Lint a schema migration (DDL), the statements gulliver_lint skips: ALTER TABLE forms "
                              "that lock or rewrite a table, CREATE INDEX without CONCURRENTLY (Postgres), a NOT NULL "
                              "column added without a default, removing a column or table, type changes, missing "
-                             "IF EXISTS, long transactions and full-table changes without WHERE (rules GM001-GM012). "
+                             "IF EXISTS, long transactions and full-table changes without WHERE (rules GM001-GM024). "
                              "Takes the whole migration: several statements are fine. Nothing is run. With a "
                              "connection it reads table sizes from the catalog (metadata only, free): lock rules "
                              "become errors on big tables and the findings are ranked by size. status block = an "
@@ -723,7 +728,7 @@ def _register_plan_profile_query_tools(server: Any) -> None:
                              "invalid, duplicate and unused indexes, foreign keys without an index, connections, "
                              "long transactions, wraparound, dead rows, missing statistics, sequences near their "
                              "limit, cache, replication, constraints never validated, tables without a key "
-                             "(GH001-GH014). Each finding has a fix as SQL for a human; nothing is changed. status "
+                             "(GH001-GH016). Each finding has a fix as SQL for a human; nothing is changed. status "
                              "fail: something urgent. For one slow query use gulliver_explain.")
     def gulliver_health(
         connection: CONNECTION = None,
@@ -819,7 +824,10 @@ def export_tools(fmt: str = "mcp", toolset: str | None = None) -> Any:
         return {"function_declarations": [
             {"name": t["name"], "description": t["description"],
              "parameters": _flatten_nullable(_strip_titles(t["inputSchema"]))} for t in tools]}
-    raise ValueError("format must be mcp, openai or gemini")
+    if fmt == "anthropic":
+        return [{"name": t["name"], "description": t["description"],
+                 "input_schema": _strip_titles(t["inputSchema"])} for t in tools]
+    raise ValueError("format must be mcp, openai, gemini or anthropic")
 
 
 def main(argv: list[str] | None = None) -> None:

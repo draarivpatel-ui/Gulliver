@@ -66,6 +66,21 @@ def test_cli_refuses_unsupported_dialects(args, dialect, json_args, state, capsy
     assert "choose from bigquery, clickhouse, duckdb, postgres, snowflake" in out.err.replace("'", "")
 
 
+def test_cli_suggests_close_command_and_option(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["lnit"])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "Did you mean: lint?" in err
+    assert "invalid choice: 'lnit'" in err
+
+    with pytest.raises(SystemExit) as exc:
+        main(["lint", "--dialct", "postgres"])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "Did you mean: --dialect?" in err
+
+
 def test_cli_review_and_drift_accept_valid_dialect(state, tmp_path, capsys):
     models = tmp_path / "models"
     models.mkdir()
@@ -196,6 +211,11 @@ def test_tool_export_formats():
     gemini = export_tools("gemini")
     text = json.dumps(gemini)
     assert "anyOf" not in text and "title" not in json.dumps(gemini["function_declarations"][0]["parameters"])
+    anthropic = export_tools("anthropic")
+    assert [t["name"] for t in anthropic] == [t["name"] for t in mcp_tools]
+    assert all(set(t) == {"name", "description", "input_schema"} for t in anthropic)
+    assert all(t["input_schema"]["type"] == "object" and "title" not in json.dumps(t["input_schema"]) for t in anthropic)
+    assert [t["name"] for t in export_tools("anthropic", "core")] == [t["name"] for t in export_tools("mcp", "core")]
 
 
 def test_mcp_server_lists_and_calls_tools(demo_db, state, monkeypatch):
@@ -493,6 +513,47 @@ def test_build_demo_refuses_invalid_events_and_creates_no_file(tmp_path):
     assert res["status"] == "error"
     assert f"{MAX_EVENTS:,}" in res["error"] and res["next_step"]
     assert not over.exists()
+
+
+def test_build_demo_seed_is_repeatable_and_changes_rows(tmp_path):
+    import duckdb
+
+    def rows(path):
+        con = duckdb.connect(str(path))
+        try:
+            return con.execute("select user_id, event_type, amount from events order by event_id").fetchall()
+        finally:
+            con.close()
+
+    default = tmp_path / "default.duckdb"
+    zero = tmp_path / "zero.duckdb"
+    one = tmp_path / "one.duckdb"
+    one_again = tmp_path / "one_again.duckdb"
+    assert build_demo(default, events=50, users=7)["status"] == "ok"
+    assert build_demo(zero, events=50, users=7, seed=0)["status"] == "ok"
+    assert build_demo(one, events=50, users=7, seed=1)["status"] == "ok"
+    assert build_demo(one_again, events=50, users=7, seed=1)["status"] == "ok"
+    base = rows(default)
+    assert rows(zero) == base
+    assert rows(one) == rows(one_again)
+    assert rows(one) != base
+
+    bad = tmp_path / "neg.duckdb"
+    res = build_demo(bad, events=10, users=5, seed=-1)
+    assert res["status"] == "error" and "--seed" in res["error"] and res["next_step"]
+    assert not bad.exists()
+
+
+def test_cli_demo_accepts_seed_and_refuses_negative(tmp_path, capsys):
+    ok = tmp_path / "seed.duckdb"
+    assert main(["demo", str(ok), "--events", "20", "--seed", "3", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "ok" and data["seed"] == 3
+    bad = tmp_path / "neg.duckdb"
+    assert main(["demo", str(bad), "--events", "20", "--seed", "-1", "--json"]) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "error" and "--seed" in data["error"]
+    assert not bad.exists()
 
 
 def test_cli_demo_refuses_invalid_events(tmp_path, capsys):

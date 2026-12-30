@@ -12,7 +12,7 @@ Asıl kaynak İngilizce README'dir; bu çeviriyle çelişirse o geçerlidir: [RE
 > **0.5.0 ile gelenler:** beş yeni MCP aracı, toplam 21. `gulliver_explain` sorgu planını bulgular olarak okur
 > (GX001-GX005) ve indeks önerir, `gulliver_profile` bir sütunda ne olduğunu gösterir, `gulliver_query` bir insanın
 > `gulliver.toml` içine kaydettiği adlandırılmış sorguları çalıştırır, `gulliver_test` bir modeli CSV örnek
-> satırlarıyla sınar, `gulliver_migration_lint` ise DDL'i çalışmadan önce denetler (GM001-GM012). Ayrıca:
+> satırlarıyla sınar, `gulliver_migration_lint` ise DDL'i çalışmadan önce denetler (GM001-GM024). Ayrıca:
 > `diff --values` ve `--profile`, `inspect --search`, dbt kurulu olmadan dbt Jinja (ya da `--compiled`), `USING` ve
 > `NATURAL JOIN` üzerinden lineage, `lineage --format openlineage|mermaid`, kontrolün kendi geçmişine göre anomali
 > kontrolleri, dbt proje kuralları GP001-GP004 ve sonuç koruması için özel desenler ile `deny_columns`.

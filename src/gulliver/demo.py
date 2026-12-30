@@ -11,7 +11,12 @@ MAX_EVENTS = 50_000_000
 
 
 def build_demo(path: str | os.PathLike[str] = "gulliver_demo.duckdb", events: int = 5_000_000,
-               users: int = 100_000, overwrite: bool = False) -> dict:
+               users: int = 100_000, overwrite: bool = False, seed: int = 0) -> dict:
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        return _error(
+            f"--seed must be 0 or more, got {seed}.",
+            "Pass a whole number of 0 or more (for example --seed 3).",
+        )
     if isinstance(events, bool) or not isinstance(events, int) or events < 1:
         return _error(
             f"--events must be at least 1, got {events}.",
@@ -43,13 +48,14 @@ def build_demo(path: str | os.PathLike[str] = "gulliver_demo.duckdb", events: in
         con.execute(f"""
             CREATE TABLE events AS
             SELECT i AS event_id,
-                   CAST(hash(i) % {int(users)} AS BIGINT) AS user_id,
-                   ['view', 'click', 'cart', 'buy'][1 + CAST(hash(i * 7) % 4 AS INTEGER)] AS event_type,
-                   round((hash(i * 13) % 10000) / 100.0, 2) AS amount,
+                   CAST(hash(i + {int(seed)}) % {int(users)} AS BIGINT) AS user_id,
+                   ['view', 'click', 'cart', 'buy'][1 + CAST(hash(i * 7 + {int(seed)}) % 4 AS INTEGER)] AS event_type,
+                   round((hash(i * 13 + {int(seed)}) % 10000) / 100.0, 2) AS amount,
                    TIMESTAMP '2025-01-01' + to_seconds(CAST(i % 31536000 AS BIGINT)) AS ts
             FROM range({int(events)}) t(i)
         """)
     finally:
         con.close()
     return {"status": "ok", "path": str(target), "created": True, "tables": {"events": events, "users": users},
+            "seed": seed,
             "next_step": f"Try: gulliver --dsn {target} inspect"}

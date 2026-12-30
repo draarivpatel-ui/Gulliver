@@ -57,6 +57,10 @@ def add_arguments(sub: Any, add_sql_args: Any, dialects: list[str]) -> None:
     p.add_argument("--write", action="store_true", help="Write ./gulliver.toml (never overwrites one)")
     p.add_argument("--test", action="store_true", help="Also connect to each one, read-only, and count its tables")
 
+    p = sub.add_parser("completion", help="Print a shell completion script for bash, zsh or fish")
+    p.add_argument("shell", nargs="?", choices=["bash", "zsh", "fish"], default="bash",
+                   help="Shell to print the script for (default: bash)")
+
     p = sub.add_parser("setup", help="Add the Gulliver MCP server to your agents: Claude, Codex, Cursor, Gemini, "
                                      "Copilot, VS Code, ...")
     p.add_argument("agents", nargs="*", metavar="AGENT", help="Which agents; leave out to see the list")
@@ -79,6 +83,72 @@ def add_arguments(sub: Any, add_sql_args: Any, dialects: list[str]) -> None:
     p.add_argument("--profile", action="store_true", help="Also compare a column profile of both sides")
     sub.choices["top"].add_argument("--indexes", action="store_true",
                                     help="Also list index candidates, priced from the history")
+
+
+def _commands(parser: argparse.ArgumentParser) -> dict[str, argparse.ArgumentParser]:
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return dict(action.choices)
+    return {}
+
+
+def _options(command_parser: argparse.ArgumentParser) -> list[str]:
+    opts: list[str] = []
+    for action in command_parser._actions:
+        for opt in action.option_strings:
+            if opt.startswith("--"):
+                opts.append(opt)
+    return sorted(set(opts))
+
+
+def completion_script(parser: argparse.ArgumentParser, shell: str = "bash") -> str:
+    """Build the completion script from the parser, so it never goes out of date."""
+    commands = _commands(parser)
+    names = sorted(commands)
+    if shell == "bash":
+        cases = []
+        for name in names:
+            opts = " ".join(_options(commands[name]))
+            cases.append(f'        {name}) opts="{opts}" ;;')
+        joined = " ".join(names)
+        return ("# bash completion for gulliver: eval \"$(gulliver completion bash)\"\n"
+                "_gulliver_complete() {\n"
+                "    local cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
+                "    if [[ ${COMP_CWORD} -eq 1 ]]; then\n"
+                f'        COMPREPLY=( $(compgen -W "{joined}" -- "$cur") )\n'
+                "        return\n"
+                "    fi\n"
+                "    local opts=\"\"\n"
+                "    case \"${COMP_WORDS[1]}\" in\n"
+                + "\n".join(cases) + "\n"
+                "    esac\n"
+                "    COMPREPLY=( $(compgen -W \"$opts\" -- \"$cur\") )\n"
+                "}\n"
+                "complete -F _gulliver_complete gulliver\n")
+    if shell == "zsh":
+        entries = []
+        for name in names:
+            opts = " ".join(_options(commands[name]))
+            entries.append(f"        {name}) compadd -- {opts}; _files ;;")
+        return ("#compdef gulliver\n"
+                "# zsh completion for gulliver: eval \"$(gulliver completion zsh)\"\n"
+                "_gulliver() {\n"
+                "    if (( CURRENT == 2 )); then\n"
+                f"        compadd {' '.join(names)}\n"
+                "        return\n"
+                "    fi\n"
+                "    case \"${words[2]}\" in\n"
+                + "\n".join(entries) + "\n"
+                "    esac\n"
+                "}\n"
+                # as a file in $fpath zsh calls it itself; with eval it has to be registered
+                "if [[ ${funcstack[1]} == _gulliver ]]; then _gulliver \"$@\"; else compdef _gulliver gulliver; fi\n")
+    lines = ["# fish completion for gulliver: gulliver completion fish | source",
+             f"complete -c gulliver -n '__fish_use_subcommand' -a '{' '.join(names)}'"]
+    for name in names:
+        for opt in _options(commands[name]):
+            lines.append(f"complete -c gulliver -n '__fish_seen_subcommand_from {name}' -l {opt[2:]}")
+    return "\n".join(lines) + "\n"
 
 
 def _params(args: argparse.Namespace) -> dict[str, Any]:
@@ -112,6 +182,11 @@ def dispatch(args: argparse.Namespace, settings: Settings, conn: str | None, rea
         print(render(result))
         return exit_codes.get(str(result.get("status")), 1)
 
+    if args.command == "completion":
+        from .cli import build_parser
+
+        print(completion_script(build_parser(), args.shell), end="")
+        return 0
     if args.command == "explain":
         from . import plan
 

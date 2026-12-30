@@ -1,0 +1,4 @@
+# Versions tested with the example in December 2026.
+langgraph==1.3.6
+langchain-mcp-adapters==0.3.2
+langchain-ollama==1.2.0

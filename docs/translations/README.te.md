@@ -13,7 +13,7 @@
 > (GX001-GX005) ఇండెక్స్‌లను సూచిస్తుంది, `gulliver_profile` ఒక కాలమ్‌లో ఏముందో చూపిస్తుంది, `gulliver_query`
 > ఒక వ్యక్తి `gulliver.toml`లో సేవ్ చేసిన పేరున్న క్వెరీలను నడుపుతుంది, `gulliver_test` ఒక మోడల్‌ను CSV నమూనా
 > వరుసలపై యూనిట్-టెస్ట్ చేస్తుంది, మరియు `gulliver_migration_lint` DDL నడవకముందే దాన్ని తనిఖీ చేస్తుంది
-> (GM001-GM012). అలాగే: `diff --values` మరియు `--profile`, `inspect --search`, dbt లేకుండా dbt Jinja
+> (GM001-GM024). అలాగే: `diff --values` మరియు `--profile`, `inspect --search`, dbt లేకుండా dbt Jinja
 > రెండరింగ్ (లేదా `--compiled`), `USING` మరియు `NATURAL JOIN` ద్వారా lineage,
 > `lineage --format openlineage|mermaid`, తనిఖీ యొక్క సొంత చరిత్రపై అసాధారణత (anomaly) తనిఖీలు, dbt
 > ప్రాజెక్ట్ నియమాలు GP001-GP004 మరియు `impact` మరియు `review`లలో exposures, మరియు result guard కోసం

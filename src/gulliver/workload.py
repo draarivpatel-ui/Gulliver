@@ -922,3 +922,17 @@ def render_text(result: dict[str, Any]) -> str:
         lines += ["", f"scanned in total: {_fmt_bytes(totals['bytes'])}"]
     lines += ["", f"next: {result.get('next_step', '')}"]
     return "\n".join(lines)
+
+
+def render_csv(result: dict[str, Any]) -> str:
+    """The top query groups as CSV, one row per group; SQL cells are quoted by csv.writer."""
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(["rank", "calls", "bytes", "runtime_s", "cost_usd", "cost_per_month_usd",
+                     "saving_per_month_usd", "saving_accuracy", "sql"])
+    for t in result.get("top") or []:
+        saving = (t.get("analysis") or {}).get("saving") or {}
+        accuracy = saving.get("accuracy") if saving.get("per_month_usd") is not None else None
+        writer.writerow([t["rank"], t["calls"], t.get("bytes"), t.get("runtime_s"), t.get("cost_usd"),
+                         t.get("cost_per_month_usd"), saving.get("per_month_usd"), accuracy, t.get("sql", "")])
+    return buf.getvalue()

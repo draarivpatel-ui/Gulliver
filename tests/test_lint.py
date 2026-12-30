@@ -640,3 +640,378 @@ def test_having_on_group_column_is_listed_with_rule_metadata():
     assert rule["default_severity"] == "info"
     assert rule["autofix"] == "none"
     assert "WHERE" in rule["fix"]
+
+
+def test_limit_without_order_flags_limit_with_offset():
+    for sql in ("select user_id from events limit 10 offset 100",
+                "select user_id from events where id > 5 limit 10 offset 100"):
+        assert rules(sql)["GV024"] == "info", sql
+
+
+@pytest.mark.parametrize("sql", [
+    "select user_id from events order by user_id limit 10 offset 100",
+    "select user_id from events limit 10",
+    "select user_id from events limit 10 offset 0",
+])
+def test_limit_without_order_quiet(sql):
+    assert "GV024" not in rules(sql), sql
+
+
+def test_limit_without_order_is_listed_with_rule_metadata():
+    from gulliver.lint_report import rules as rule_docs
+
+    rule, = [r for r in rule_docs() if r["rule"] == "GV024"]
+    assert rule["name"] == "limit-without-order"
+    assert rule["default_severity"] == "info"
+    assert rule["autofix"] == "none"
+
+
+@pytest.mark.parametrize("function", [
+    "row_number()", "rank()", "dense_rank()", "lag(ts)", "lead(ts)", "first_value(ts)", "last_value(ts)",
+])
+def test_unordered_window_ranking_flagged(function):
+    sql = f"select user_id, {function} over (partition by user_id) as v from events limit 5"
+    assert rules(sql)["GV025"] == "warn"
+
+
+def test_unordered_window_named_window():
+    unused = "select user_id, row_number() over w as rn from events window w as (partition by user_id) limit 5"
+    ordered = ("select user_id, row_number() over w as rn from events "
+               "window w as (partition by user_id order by ts) limit 5")
+    assert rules(unused)["GV025"] == "warn"
+    assert "GV025" not in rules(ordered)
+
+
+@pytest.mark.parametrize("sql", [
+    "select user_id, row_number() over (partition by user_id order by ts) as rn from events limit 5",
+    "select user_id, sum(amount) over (partition by user_id) as total from events limit 5",
+])
+def test_unordered_window_quiet(sql):
+    assert "GV025" not in rules(sql), sql
+
+
+def test_unordered_window_is_listed_with_rule_metadata():
+    from gulliver.lint_report import rules as rule_docs
+
+    rule, = [r for r in rule_docs() if r["rule"] == "GV025"]
+    assert rule["name"] == "unordered-row-number"
+    assert rule["default_severity"] == "warn"
+    assert rule["autofix"] == "none"
+
+
+def test_very_long_in_list_flags_500_or_more():
+    for n in (500, 1500):
+        values = ", ".join(str(i) for i in range(n))
+        finding, = [f for f in lint(classify(
+            f"select count(*) from events where user_id in ({values})", "duckdb").select) if f.rule == "GV028"]
+        assert finding.severity == "info"
+        assert f"{n:,}" in finding.message and "1500" not in finding.message
+
+
+@pytest.mark.parametrize("n", [10, 499])
+def test_very_long_in_list_quiet_for_short_lists(n):
+    values = ", ".join(str(i) for i in range(n))
+    assert "GV028" not in rules(f"select count(*) from events where user_id in ({values})")
+
+
+def test_very_long_in_list_quiet_for_subquery():
+    assert "GV028" not in rules("select count(*) from events where user_id in (select id from other)")
+
+
+def test_very_long_in_list_is_listed_with_rule_metadata():
+    from gulliver.lint_report import rules as rule_docs
+
+    rule, = [r for r in rule_docs() if r["rule"] == "GV028"]
+    assert rule["name"] == "very-long-in-list"
+    assert rule["default_severity"] == "info"
+    assert rule["autofix"] == "none"
+
+
+@pytest.mark.parametrize("sql", [
+    "select count(*) from events where 1 = 1 or user_id = 3",
+    "select count(*) from events where true or user_id = 3",
+    "select count(*) from events where amount = amount",
+    "select count(*) from events where event_id = 5 and amount = amount",
+])
+def test_always_true_filter_flagged(sql):
+    assert rules(sql)["GV022"] == "warn"
+
+
+@pytest.mark.parametrize("sql", [
+    "select count(*) from events where 1 = 1 and user_id = 3",
+    "select count(*) from events a join users b on a.user_id = b.id where a.user_id = b.id",
+    "select count(*) from events where 1 = 1",
+    "select count(*) from events where true",
+])
+def test_always_true_filter_quiet(sql):
+    assert "GV022" not in rules(sql), sql
+
+
+def test_always_true_filter_advice_mentions_is_not_null():
+    found = [f for f in lint(classify("select count(*) from events where amount = amount", "duckdb").select)
+             if f.rule == "GV022"]
+    assert found and "IS NOT NULL" in found[0].fix
+
+
+def test_always_true_filter_is_listed_with_rule_metadata():
+    from gulliver.lint_report import rules as rule_docs
+
+    rule, = [r for r in rule_docs() if r["rule"] == "GV022"]
+    assert rule["name"] == "always-true-filter"
+    assert rule["default_severity"] == "warn"
+    assert rule["autofix"] == "none"
+
+
+@pytest.mark.parametrize("sql", [
+    "select count(*) from events where status = 'a' and status = 'b'",
+    "select count(*) from events where amount > 10 and amount < 5",
+    "select count(*) from events where amount >= 5 and amount < 5",
+    "select count(*) from events where e.status = 'a' and e.status = 'b'",
+])
+def test_gv023_always_false_filter_warns(sql):
+    assert rules(sql)["GV023"] == "warn"
+
+
+@pytest.mark.parametrize("sql", [
+    "select count(*) from events where status = 'a' and amount = 1",
+    "select count(*) from events where amount > 5 and amount < 10",
+    "select count(*) from events where status = 'a' or status = 'b'",
+    "select count(*) from events where lower(status) = 'a' and lower(status) = 'b'",
+    "select count(*) from events where amount > 10 and amount_param < 5",
+])
+def test_gv023_always_false_filter_stays_quiet(sql):
+    assert "GV023" not in rules(sql)
+
+
+def test_gv023_is_documented():
+    from gulliver.lint_report import rules as rule_docs
+
+    rule, = [r for r in rule_docs() if r["rule"] == "GV023"]
+    assert rule["name"] == "always-false-filter"
+    assert rule["default_severity"] == "warn"
+
+
+@pytest.mark.parametrize("sql", [
+    "with e as (select id from events) select count(*) from users",
+    "with a as (select id from events), b as (select id from a) select count(*) from users",
+    "with online as (select id from users) select count(*) from events where kind = 'paid'",
+])
+def test_gv030_unused_cte_is_info(sql):
+    assert rules(sql)["GV030"] == "info"
+
+
+@pytest.mark.parametrize("sql", [
+    "with e as (select id from events) select count(*) from e",
+    "with a as (select id from events), b as (select id from a) select count(*) from b",
+    "with e as (select id from events) select count(*) from users where id in (select id from e)",
+])
+def test_gv030_used_or_writing_cte_stays_quiet(sql):
+    assert "GV030" not in rules(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "select count(*) from users where id in (select distinct user_id from events)",
+    "select count(*) from users where id not in (select distinct user_id from events)",
+    "select count(*) from users where exists (select distinct 1 from events where events.user_id = users.id)",
+    "select count(*) from users u where u.id in (select distinct e.user_id from events e)",
+])
+def test_gv034_distinct_in_semi_join_is_info(sql):
+    assert rules(sql)["GV034"] == "info"
+
+
+@pytest.mark.parametrize("sql", [
+    "select count(*) from users where id in (select user_id from events)",
+    "select count(*) from users where id in (select distinct user_id from events order by user_id limit 5)",
+    "select count(distinct user_id) from events",
+])
+def test_gv034_distinct_in_semi_join_stays_quiet(sql):
+    assert "GV034" not in rules(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "select count(*) from users u left join events e on e.user_id = u.id where e.kind = 'paid'",
+    "select count(*) from users u left join events e on e.user_id = u.id where u.active = 1 and e.amount > 10",
+    "select count(*) from users u left outer join events e on e.user_id = u.id where e.kind in ('paid', 'free')",
+])
+def test_gv026_filtered_left_join_warns(sql):
+    assert rules(sql)["GV026"] == "warn"
+
+
+@pytest.mark.parametrize("sql", [
+    "select count(*) from users u left join events e on e.user_id = u.id",
+    "select count(*) from users u left join events e on e.user_id = u.id where e.id is null",
+    "select count(*) from users u left join events e on e.user_id = u.id where coalesce(e.kind, '') = ''",
+    "select count(*) from users u join events e on e.user_id = u.id where e.kind = 'paid'",
+    "select count(*) from users u left join events e on e.user_id = u.id where u.country = 'NL'",
+])
+def test_gv026_filtered_left_join_stays_quiet(sql):
+    assert "GV026" not in rules(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "select count(*) from events where ts between '2026-01-01' and '2026-01-31'",
+    "select count(*) from events where created_at between '2026-01-01' and '2026-01-31'",
+    "select count(*) from events where event_time between '2026-01-01' and '2026-01-31'",
+])
+def test_gv027_timestamp_between_is_info(sql):
+    assert rules(sql)["GV027"] == "info"
+
+
+@pytest.mark.parametrize("sql", [
+    "select count(*) from events where ts between '2026-01-01 00:00:00' and '2026-01-31 23:59:59'",
+    "select count(*) from events where event_date between '2026-01-01' and '2026-01-31'",
+    "select count(*) from events where sale_day between '2026-01-01' and '2026-01-31'",
+    "select count(*) from events where amount between 1 and 100",
+    "select count(*) from events where name between 'a' and 'z'",
+    "select count(*) from events where ts between date '2026-01-01' and date '2026-01-31'",
+])
+def test_gv027_timestamp_between_stays_quiet(sql):
+    assert "GV027" not in rules(sql)
+
+
+def test_gv027_uses_column_metadata():
+    info = {"events": {"columns": [{"name": "seen", "type": "timestamp without time zone"}]}}
+    assert "GV027" in rules("select count(*) from events where seen between '2026-01-01' and '2026-01-31'",
+                            table_info=info)
+    date_info = {"events": {"columns": [{"name": "ts", "type": "date"}]}}
+    assert "GV027" not in rules("select count(*) from events where ts between '2026-01-01' and '2026-01-31'",
+                                table_info=date_info)
+
+
+@pytest.mark.parametrize("sql", [
+    "select id from events where user_id = 5 or email = 'x' limit 10",
+    "select id from events where (a = 1 or b = 2) limit 10",
+    "select id from events where a = 1 or b = 'x' or c = 3 limit 10",
+])
+def test_gv033_or_across_columns_is_info(sql):
+    assert rules(sql)["GV033"] == "info"
+
+
+@pytest.mark.parametrize("sql", [
+    "select id from events where user_id = 5 or user_id = 6 limit 10",
+    "select id from events where a = 1 and b = 2 limit 10",
+    "select id from events where a > 1 or b = 2 limit 10",
+    "select id from events where lower(a) = 'x' or b = 2 limit 10",
+])
+def test_gv033_or_across_columns_stays_quiet(sql):
+    assert "GV033" not in rules(sql)
+
+
+def test_gv033_fix_mentions_union_all_duplicates():
+    from gulliver.lint import lint as _lint
+    stmt = classify("select id from events where user_id = 5 or email = 'x' limit 10")
+    finding, = [f for f in _lint(stmt.select) if f.rule == "GV033"]
+    assert "UNION ALL" in finding.fix and "IS DISTINCT FROM" in finding.fix
+
+
+@pytest.mark.parametrize("sql", [
+    "select count(*) from `p.analytics.events_*`",
+    "select count(*) from `p.analytics.events_*` where event = 'paid'",
+])
+def test_gv032_wildcard_table_without_suffix_warns(sql):
+    assert rules(sql, "bigquery")["GV032"] == "warn"
+
+
+@pytest.mark.parametrize("sql,dialect", [
+    ("select count(*) from `p.analytics.events_*` where _TABLE_SUFFIX between '20260101' and '20260131'", "bigquery"),
+    ("select count(*) from `p.analytics.events_*` where _TABLE_SUFFIX = '20260101'", "bigquery"),
+    ("select count(*) from `p.analytics.events`", "bigquery"),
+    ("select count(*) from events", "duckdb"),
+])
+def test_gv032_wildcard_table_stays_quiet(sql, dialect):
+    assert "GV032" not in rules(sql, dialect)
+
+
+def test_gv032_is_documented():
+    from gulliver.lint_report import rules as _docs
+    rule, = [r for r in _docs() if r["rule"] == "GV032"]
+    assert rule["name"] == "wildcard-table-without-suffix"
+    assert rule["default_severity"] == "warn"
+
+
+@pytest.mark.parametrize("sql", [
+    "with recursive r as (select 1 as n union all select n + 1 from r) select count(*) from r",
+    "with recursive r as (select 1 as n union select n + 1 from r) select count(*) from r",
+])
+def test_gv031_endless_recursion_warns(sql):
+    assert rules(sql)["GV031"] == "warn"
+
+
+@pytest.mark.parametrize("sql", [
+    "with recursive r as (select 1 as n union all select n + 1 from r where n < 100) select count(*) from r",
+    "with recursive r as (select 1 as n union all select n + 1 from r limit 100) select count(*) from r",
+    "with recursive r as (select 1 as n union all select n + 1 from r join t on t.id = r.n) select count(*) from r",
+    "with r as (select 1 as n) select count(*) from r",
+])
+def test_gv031_endless_recursion_stays_quiet(sql):
+    assert "GV031" not in rules(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "select count(*) from users u left join events e on e.user_id = u.id",
+    "select u.id from users u left join events e on e.user_id = u.id",
+    "select u.id from users u left outer join events e on e.user_id = u.id where u.active = 1",
+])
+def test_gv029_unused_join_is_info(sql):
+    assert rules(sql)["GV029"] == "info"
+
+
+@pytest.mark.parametrize("sql", [
+    "select e.kind, count(*) from users u left join events e on e.user_id = u.id group by 1",
+    "select u.id from users u left join events e on e.user_id = u.id where e.kind = 'paid'",
+    "select id from users u left join events e on e.user_id = u.id",
+    "select * from users u left join events e on e.user_id = u.id",
+    "select u.id from users u inner join events e on e.user_id = u.id",
+])
+def test_gv029_unused_join_stays_quiet(sql):
+    assert "GV029" not in rules(sql)
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT e.user_id FROM events e JOIN users u ON LOWER(e.user_id) = LOWER(u.id) LIMIT 10",
+    "SELECT e.user_id FROM events e JOIN users u ON LOWER(e.user_id) = u.id LIMIT 10",
+    "SELECT e.user_id FROM events e JOIN users u ON CAST(e.user_id AS VARCHAR) = u.id_text LIMIT 10",
+    "SELECT e.user_id FROM events e JOIN users u ON DATE(e.ts) = u.d LIMIT 10",
+])
+def test_gv021_function_on_join_key_is_info(sql):
+    assert rules(sql)["GV021"] == "info"
+
+
+def test_gv021_postgres_cast_syntax():
+    assert rules("SELECT e.user_id FROM events e JOIN users u ON e.user_id::text = u.id_text LIMIT 10",
+                 "postgres")["GV021"] == "info"
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT e.user_id FROM events e JOIN users u ON e.user_id = u.id LIMIT 10",
+    "SELECT e.user_id FROM events e JOIN users u USING (user_id) LIMIT 10",
+    "SELECT e.user_id FROM events e JOIN users u ON LOWER(e.user_id) = 'x' LIMIT 10",
+    "SELECT e.user_id FROM events e JOIN users u ON LOWER(e.user_id) = LOWER(u.id) OR e.user_id = u.id LIMIT 10",
+    "SELECT user_id FROM events WHERE LOWER(event_type) = 'purchase' LIMIT 10",
+])
+def test_gv021_other_cases_stay_quiet(sql):
+    r = rules(sql)
+    assert "GV021" not in r
+
+
+def test_gv021_is_documented_and_disableable():
+    from gulliver.lint_report import rules as _docs
+    rule, = [r for r in _docs() if r["rule"] == "GV021"]
+    assert rule["name"] == "function-on-join-key"
+    assert rule["default_severity"] == "info"
+
+
+@pytest.mark.parametrize("sql", [
+    "select id from t where a in (select distinct on (x) y from b) limit 5",
+    "select id from t where a in (select distinct y from b offset 3) limit 5",
+    "select id from t where a = 1 and a = 1.0 limit 5",
+    "select id from t where a = '1' and a = 1 limit 5",
+])
+def test_new_rules_stay_quiet_when_the_query_is_right(sql):
+    assert not {"GV023", "GV034"} & set(rules(sql))
+
+
+@pytest.mark.parametrize("dialect, found", [("postgres", True), ("sqlite", True), ("bigquery", False),
+                                            ("snowflake", False), ("clickhouse", False)])
+def test_or_across_columns_only_where_an_index_exists(dialect, found):
+    assert ("GV033" in rules("select id from t where a = 5 or b = 'x' limit 10", dialect)) is found

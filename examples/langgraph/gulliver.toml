@@ -1,0 +1,12 @@
+# The connection and the limits of the example. Paths are relative to this folder.
+default_connection = "local"
+
+[connections.local]
+engine = "duckdb"
+path = "demo.duckdb"
+
+[budget]
+max_query_usd = 100.0
+day_usd = 100.0
+rehearse_over_usd = 1000.0
+approval_over_usd = 1.0       # above this a human says yes first

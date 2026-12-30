@@ -19,7 +19,7 @@ from typing import Any
 
 from . import anomaly as anomaly_mod
 from . import checks as checks_mod
-from . import diffing, guard, identifiers, lineage, reservations, runaway
+from . import diffing, guard, identifiers, identity, lineage, reservations, runaway
 from . import incremental as incr
 from .config import ConfigError, Connection, Settings
 from .core import UsageError, _engine, _error, _fmt_bytes, _fmt_usd, _gate, _store, _table_infos
@@ -74,7 +74,8 @@ def _gated_own_sql(settings: Settings, conn_name: str, engine: Engine, sql: str,
     if cost is not None and cost > settings.budget.approval_over_usd:
         sql_hash = sql_fingerprint(sql)
         if store.find_approval(sql_hash, conn_name, cost=cost) is None:
-            rec = {"action": purpose, "status": "needs_approval", "connection": conn_name, "engine": engine.name,
+            rec = {"agent": identity.current().agent, "action": purpose, "status": "needs_approval",
+                   "connection": conn_name, "engine": engine.name,
                    "sql": sql, "sql_hash": sql_hash, "estimate": estimate.as_dict(),
                    "gate": {**gate, "cost_for_gate_usd": cost}}
             rid = store.save_receipt(rec)
@@ -303,11 +304,15 @@ def drift(settings: Settings, connection: str | None = None, models_dir: str | N
 
 
 # -- translate -------------------------------------------------------------------------------
+TRANSLATE_DIALECTS = ("duckdb", "postgres", "bigquery", "snowflake", "clickhouse", "sqlite", "mysql",
+                      "redshift", "databricks", "trino", "tsql")
+ENGINE_DIALECTS = ("duckdb", "postgres", "bigquery", "snowflake", "clickhouse", "sqlite")
+
+
 def translate(settings: Settings | None, sql: str, target: str, source: str = "duckdb",
               connection: str | None = None) -> dict[str, Any]:
-    dialects = ("duckdb", "postgres", "bigquery", "snowflake")
-    if source not in dialects or target not in dialects:
-        return _error(f"dialects must be one of {', '.join(dialects)}")
+    if source not in TRANSLATE_DIALECTS or target not in TRANSLATE_DIALECTS:
+        return _error(f"dialects must be one of {', '.join(TRANSLATE_DIALECTS)}")
     try:
         out = diffing.translate(sql, source, target)
     except Exception as exc:
@@ -317,7 +322,11 @@ def translate(settings: Settings | None, sql: str, target: str, source: str = "d
         from .core import preflight
 
         conn = settings.connection(connection)
-        if dialect_for(conn.engine) != target:
+        if target not in ENGINE_DIALECTS:
+            result["check"] = {"status": "skipped",
+                                "reason": f"{target} has no engine connection; --check needs one of "
+                                          f"{', '.join(ENGINE_DIALECTS)}"}
+        elif dialect_for(conn.engine) != target:
             result["check"] = {"status": "skipped", "reason": f"connection {conn.name} is {conn.engine}, not {target}"}
         else:
             pre = preflight(settings, out["sql"], connection=connection)

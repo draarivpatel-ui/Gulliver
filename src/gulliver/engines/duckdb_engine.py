@@ -54,10 +54,13 @@ class DuckDBEngine(Engine):
         path = str(self.params.get("path") or ":memory:")
         self.path = path
         is_file = path != ":memory:"
-        if is_file and read_only and not os.path.exists(path):
+        cloud = path.lower().startswith("md:")   # MotherDuck
+        if is_file and read_only and not cloud and not os.path.exists(path):
             raise EngineError(f"DuckDB file not found: {path}")
         try:
-            self.con = duckdb.connect(path, read_only=bool(is_file and read_only))
+            token = self.params.get("motherduck_token") if cloud else None
+            self.con = duckdb.connect(path, read_only=bool(is_file and read_only),
+                                      config={"motherduck_token": str(token)} if token else {})
         except duckdb.Error as exc:
             raise EngineError(f"Could not open DuckDB database {path}: {exc}") from exc
         threads = self.params.get("threads")

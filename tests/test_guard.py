@@ -30,6 +30,21 @@ AWS_KEY = "AKIA" + "ABCDEFGHIJKLMNOP"
 NPM_TOKEN = "npm_" + "1234567890abcdefghijklmnopqrstuv" + "wxyz"
 PYPI_TOKEN = "pypi-" + "AgEIcHlwaS5vcmc" + "abcdefghijklmnopqrstuvwxyz0123456789_-" * 2
 HF_TOKEN = "hf_" + "abcdefghijklmnopqrstuvwxyz01234567"
+SENDGRID_KEY = "SG." + "a" * 22 + "." + "b" * 43
+SLACK_WEBHOOK = "https://hooks.slack.com/" + "services/T00000000/B00000000/" + "a" * 24
+TELEGRAM_BOT_TOKEN = "110201543:" + "A" + "b" * 34
+DATABRICKS_TOKEN = "dapi" + "0123456789abcdef" * 2
+SHOPIFY_TOKEN = "shpat_" + "0123456789abcdef" * 2
+DIGITALOCEAN_TOKEN = "dop_v1_" + "0123456789abcdef" * 4
+LINEAR_KEY = "lin_api_" + "a1" * 20
+NOTION_KEY = "ntn_" + "a1" * 23
+DOCKERHUB_TOKEN = "dckr_pat_" + "a1_" * 9
+VAULT_TOKEN = "hvs." + "a1" * 45
+GRAFANA_TOKEN = "glsa_" + "a1" * 16 + "_" + "01234567"
+SUPABASE_TOKEN = "sbp_" + "0123456789abcdef" * 2 + "01234567"
+PLANETSCALE_TOKEN = "pscale_tkn_" + "a1" * 16
+POSTMAN_KEY = "PMAK-" + "0123456789abcdef" + "01234567" + "-" + "a1" * 17
+AIRTABLE_KEY = "pat" + "a1" * 7 + "." + "0123456789abcdef" * 4
 
 
 @pytest.fixture
@@ -58,7 +73,9 @@ def _settings_with_policy(tmp_path, db, policy: str, budget: str = ""):
     ("email", "email"), ("user_email", "email"), ("emailAddress", "email"), ("phone_number", "phone"),
     ("iban", "iban"), ("bsn", "bsn"), ("ssn", "ssn"), ("password_hash", "password"), ("api_key", "api_key"),
     ("apiKey", "api_key"), ("access_token", "token"), ("date_of_birth", "dob"), ("birth_date", "dob"),
-    ("ip_address", "ip"), ("zip", "postcode"), ("street_address", "address"), ("last_name", "person_name"),
+    ("ip_address", "ip"), ("mac_address", "ip"), ("macAddress", "ip"), ("zip", "postcode"),
+    ("street_address", "address"), ("home_address", "address"), ("address_line1", "address"), ("address", "address"),
+    ("last_name", "person_name"),
     ("card_number", "card"), ("client_secret", "secret"),
 ])
 def test_name_detection(name, category):
@@ -67,7 +84,8 @@ def test_name_detection(name, category):
 
 @pytest.mark.parametrize("name", ["token_count", "input_tokens", "email_verified", "ship_date", "company",
                                   "ip_country", "description", "key", "name", "signup_date", "tooltip",
-                                  "country", "event_type", "user_id", "amount", "password_reset_at"])
+                                  "country", "event_type", "user_id", "amount", "password_reset_at",
+                                  "contract_address", "wallet_address", "memory_address"])
 def test_name_detection_negatives(name):
     assert guard.category_from_name(name) is None
 
@@ -78,6 +96,42 @@ def test_value_validators():
     assert guard.iban_valid("NL91 ABNA 0417 1643 00") and guard.iban_valid("DE89370400440532013000")
     assert not guard.iban_valid("NL91ABNA0417164301")
     assert guard.bsn_valid("111222333") and not guard.bsn_valid("111222334")
+    assert guard.dni_valid("12345678Z") and not guard.dni_valid("12345678A")
+    assert guard.category_from_value("12345678Z") == "ssn"
+    assert guard.category_from_value("12345678A") is None
+    assert guard.pesel_valid("44051401359") and not guard.pesel_valid("44051401358")
+    assert guard.category_from_value("44051401359") == "ssn"
+    assert guard.category_from_value("44051401358") is None
+    assert guard.cpf_valid("529.982.247-25") and not guard.cpf_valid("529.982.247-26")
+    assert guard.category_from_value("529.982.247-25") == "ssn"
+    assert guard.category_from_value("529.982.247-26") is None
+    assert guard.ahv_valid("756.9217.0769.85") and not guard.ahv_valid("756.9217.0769.86")
+    assert guard.category_from_value("756.9217.0769.85") == "ssn"
+    assert guard.category_from_value("756.9217.0769.86") is None
+    assert guard.rijksregisternummer_valid("85.07.30-033.28") and not guard.rijksregisternummer_valid("85.07.30-033.29")
+    assert guard.category_from_value("85.07.30-033.28") == "ssn"
+    assert guard.category_from_value("85.07.30-033.29") is None
+    assert guard.tc_kimlik_valid("10000000146") and not guard.tc_kimlik_valid("10000000147")
+    assert guard.category_from_value("10000000146") == "ssn"
+    assert guard.category_from_value("10000000147") is None
+    assert guard.personnummer_valid("811228-9874") and not guard.personnummer_valid("811228-9875")
+    assert guard.category_from_value("811228-9874") == "ssn"
+    assert guard.category_from_value("811228-9875") is None
+    assert guard.steuer_id_valid("86095742719") and not guard.steuer_id_valid("86095742718")
+    assert guard.category_from_value("86095742719") == "ssn"
+    assert guard.category_from_value("86095742718") is None
+    assert guard.nir_valid("255081416802538") and not guard.nir_valid("255081416802539")
+    assert guard.category_from_value("255081416802538") == "ssn"
+    assert guard.codice_fiscale_valid("RSSMRA85T10A562S") and not guard.codice_fiscale_valid("RSSMRA85T10A562T")
+    assert guard.category_from_value("RSSMRA85T10A562S") == "ssn"
+    assert guard.category_from_value("RSSMRA85T10A562T") is None
+    assert guard.aadhaar_valid("2341 2341 2346") and not guard.aadhaar_valid("2341 2341 2345")
+    assert guard.category_from_value("2341 2341 2346") == "ssn"
+    assert guard.category_from_value("2341 2341 2345") is None
+    assert guard.hetu_valid("131052-308T") and guard.hetu_valid("131052A308T")
+    assert not guard.hetu_valid("131052-308X")
+    assert guard.category_from_value("131052-308T") == "ssn"
+    assert guard.category_from_value("131052-308X") is None
     assert guard.phone_valid("+31 6 12345678") and not guard.phone_valid("0612345678")
     assert guard.ip_valid("192.168.1.10") and guard.ip_valid("2001:db8::1") and not guard.ip_valid("1.5")
     assert guard.category_from_value(JWT) == "jwt"
@@ -86,6 +140,41 @@ def test_value_validators():
     assert guard.category_from_value(NPM_TOKEN) == "api_key"
     assert guard.category_from_value(PYPI_TOKEN) == "api_key"
     assert guard.category_from_value(HF_TOKEN) == "api_key"
+    assert guard.category_from_value(SENDGRID_KEY) == "api_key"
+    assert guard.category_from_value("SG." + "a" * 21 + "." + "b" * 43) is None
+    assert guard.category_from_value("SG." + "a" * 22 + "." + "b" * 42) is None
+    assert guard.category_from_value(SLACK_WEBHOOK) == "api_key"
+    assert guard.category_from_value("https://hooks.slack.com/" + "services/T00000000/B00000000/" + "a" * 23) is None
+    assert guard.category_from_value(TELEGRAM_BOT_TOKEN) == "api_key"
+    assert guard.category_from_value("110201543:" + "A" + "b" * 33) is None
+    assert guard.category_from_value("12345678:some text") is None
+    assert guard.category_from_value(DATABRICKS_TOKEN) == "api_key"
+    assert guard.category_from_value(DATABRICKS_TOKEN + "-2") == "api_key"
+    assert guard.category_from_value(DATABRICKS_TOKEN[:-1]) is None
+    assert guard.category_from_value(SHOPIFY_TOKEN) == "api_key"
+    assert guard.category_from_value(SHOPIFY_TOKEN[:-1]) is None
+    assert guard.category_from_value("shpca_" + "a" * 32) == "api_key"
+    assert guard.category_from_value(DIGITALOCEAN_TOKEN) == "api_key"
+    assert guard.category_from_value(DIGITALOCEAN_TOKEN[:-1]) is None
+    assert guard.category_from_value("dor_v1_" + "a" * 64) == "api_key"
+    assert guard.category_from_value(LINEAR_KEY) == "api_key"
+    assert guard.category_from_value(NOTION_KEY) == "api_key"
+    assert guard.category_from_value(LINEAR_KEY[:-1]) is None
+    assert guard.category_from_value(NOTION_KEY[:-1]) is None
+    assert guard.category_from_value(DOCKERHUB_TOKEN) == "api_key"
+    assert guard.category_from_value("dckr_pat_" + ("a1_" * 9)[:26]) is None
+    assert guard.category_from_value(VAULT_TOKEN) == "api_key"
+    assert guard.category_from_value("hvs." + ("a1" * 45)[:89]) is None
+    assert guard.category_from_value(GRAFANA_TOKEN) == "api_key"
+    assert guard.category_from_value("glsa_" + "a1" * 16 + "_" + "0123456") is None
+    assert guard.category_from_value(SUPABASE_TOKEN) == "api_key"
+    assert guard.category_from_value(PLANETSCALE_TOKEN) == "api_key"
+    assert guard.category_from_value(SUPABASE_TOKEN[:-1]) is None
+    assert guard.category_from_value(PLANETSCALE_TOKEN[:-1]) is None
+    assert guard.category_from_value(POSTMAN_KEY) == "api_key"
+    assert guard.category_from_value(AIRTABLE_KEY) == "api_key"
+    assert guard.category_from_value(POSTMAN_KEY[:-1]) is None
+    assert guard.category_from_value(AIRTABLE_KEY[:-1]) is None
     assert guard.category_from_value("postgresql://app:hunter2secret@db.internal:5432/prod") == "credential_url"
     assert guard.category_from_value("postgres://user:password@localhost/test") == "credential_url"
     assert guard.category_from_value("mysql://root:secret123@127.0.0.1:3306/app_db") == "credential_url"
@@ -116,6 +205,43 @@ def test_random_digits_that_fail_luhn_are_not_cards():
             values.append(digits)
     assert all(guard.category_from_value(v) != "card" for v in values)
     assert guard.category_from_values(values)[0] is None
+
+
+def test_random_codice_fiscale_shapes_fail_the_check_digit():
+    rnd = random.Random(11)
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    accepted = 0
+    for _ in range(10000):
+        s = ("".join(rnd.choice(letters) for _ in range(6))
+             + f"{rnd.randrange(100):02d}" + rnd.choice(letters)
+             + f"{rnd.randrange(100):02d}" + rnd.choice(letters)
+             + f"{rnd.randrange(1000):03d}" + rnd.choice(letters))
+        if guard.codice_fiscale_valid(s):
+            accepted += 1
+    assert accepted < 1000
+
+
+def test_random_aadhaar_shapes_fail_the_verhoeff_check():
+    rnd = random.Random(13)
+    accepted = 0
+    for _ in range(10000):
+        digits = str(rnd.randrange(2, 10)) + "".join(str(rnd.randrange(10)) for _ in range(11))
+        if guard.aadhaar_valid(digits):
+            accepted += 1
+    assert accepted < 1500
+
+
+def test_random_hetu_shapes_fail_the_check_character():
+    rnd = random.Random(17)
+    accepted = 0
+    for _ in range(10000):
+        s = (f"{rnd.randrange(1, 29):02d}{rnd.randrange(1, 13):02d}{rnd.randrange(100):02d}"
+             + rnd.choice("+-A")
+             + f"{rnd.randrange(1000):03d}"
+             + rnd.choice("0123456789ABCDEFHJKLMNPRSTUVWXY"))
+        if guard.hetu_valid(s):
+            accepted += 1
+    assert accepted < 1000
 
 
 def test_column_needs_most_cells_to_match():
@@ -509,3 +635,393 @@ def test_credential_url_shapes_masked_in_text():
     assert masked == expected
     assert found == ["credential_url", "credential_url"]
 
+
+
+def test_sendgrid_token_shapes_masked_in_text():
+    text = f"key is {SENDGRID_KEY} and text"
+    masked, found = guard._redact_secret_shapes(text, "mask", b"salt")
+    assert "[masked:api_key]" in masked and SENDGRID_KEY not in masked
+    assert found == ["api_key"]
+
+
+def test_slack_webhook_token_shapes_masked_in_text():
+    text = f"key is {SLACK_WEBHOOK} and text"
+    masked, found = guard._redact_secret_shapes(text, "mask", b"salt")
+    assert "[masked:api_key]" in masked and SLACK_WEBHOOK not in masked
+    assert found == ["api_key"]
+
+
+def test_telegram_token_shapes_masked_in_text():
+    text = f"key is {TELEGRAM_BOT_TOKEN} and text"
+    masked, found = guard._redact_secret_shapes(text, "mask", b"salt")
+    assert "[masked:api_key]" in masked and TELEGRAM_BOT_TOKEN not in masked
+    assert found == ["api_key"]
+
+
+def test_databricks_token_shapes_masked_in_text():
+    text = f"key is {DATABRICKS_TOKEN} and text"
+    masked, found = guard._redact_secret_shapes(text, "mask", b"salt")
+    assert "[masked:api_key]" in masked and DATABRICKS_TOKEN not in masked
+    assert found == ["api_key"]
+
+
+def test_shopify_token_shapes_masked_in_text():
+    text = f"key is {SHOPIFY_TOKEN} and text"
+    masked, found = guard._redact_secret_shapes(text, "mask", b"salt")
+    assert "[masked:api_key]" in masked and SHOPIFY_TOKEN not in masked
+    assert found == ["api_key"]
+
+
+def test_digitalocean_token_shapes_masked_in_text():
+    text = f"key is {DIGITALOCEAN_TOKEN} and text"
+    masked, found = guard._redact_secret_shapes(text, "mask", b"salt")
+    assert "[masked:api_key]" in masked and DIGITALOCEAN_TOKEN not in masked
+    assert found == ["api_key"]
+
+
+def test_linear_notion_token_shapes_masked_in_text():
+    text = f"key is {LINEAR_KEY} and text"
+    masked, found = guard._redact_secret_shapes(text, "mask", b"salt")
+    assert "[masked:api_key]" in masked and LINEAR_KEY not in masked
+    assert found == ["api_key"]
+
+
+def test_dockerhub_token_shapes_masked_in_text():
+    text = f"key is {DOCKERHUB_TOKEN} and text"
+    masked, found = guard._redact_secret_shapes(text, "mask", b"salt")
+    assert "[masked:api_key]" in masked and DOCKERHUB_TOKEN not in masked
+    assert found == ["api_key"]
+
+
+def test_vault_token_shapes_masked_in_text():
+    text = f"key is {VAULT_TOKEN} and text"
+    masked, found = guard._redact_secret_shapes(text, "mask", b"salt")
+    assert "[masked:api_key]" in masked and VAULT_TOKEN not in masked
+    assert found == ["api_key"]
+
+
+def test_grafana_token_shapes_masked_in_text():
+    text = f"key is {GRAFANA_TOKEN} and text"
+    masked, found = guard._redact_secret_shapes(text, "mask", b"salt")
+    assert "[masked:api_key]" in masked and GRAFANA_TOKEN not in masked
+    assert found == ["api_key"]
+
+
+def test_planetscale_supabase_token_shapes_masked_in_text():
+    text = f"key is {SUPABASE_TOKEN} and text"
+    masked, found = guard._redact_secret_shapes(text, "mask", b"salt")
+    assert "[masked:api_key]" in masked and SUPABASE_TOKEN not in masked
+    assert found == ["api_key"]
+
+
+def test_postman_airtable_token_shapes_masked_in_text():
+    text = f"key is {POSTMAN_KEY} and text"
+    masked, found = guard._redact_secret_shapes(text, "mask", b"salt")
+    assert "[masked:api_key]" in masked and POSTMAN_KEY not in masked
+    assert found == ["api_key"]
+
+
+def test_dni_nie_value_validator():
+    assert guard.dni_valid("12345678Z") and not guard.dni_valid("12345678A")
+    assert guard.category_from_value("12345678Z") == "ssn"
+
+
+def test_pesel_value_validator():
+    assert guard.pesel_valid("44051401359") and not guard.pesel_valid("44051401358")
+    assert guard.category_from_value("44051401359") == "ssn"
+
+
+def test_cpf_value_validator():
+    assert guard.cpf_valid("529.982.247-25") and not guard.cpf_valid("529.982.247-26")
+    assert guard.category_from_value("529.982.247-25") == "ssn"
+
+
+def test_ahv_value_validator():
+    assert guard.ahv_valid("756.9217.0769.85") and not guard.ahv_valid("756.9217.0769.86")
+    assert guard.category_from_value("756.9217.0769.85") == "ssn"
+
+
+def test_rijksregisternummer_value_validator():
+    assert guard.rijksregisternummer_valid("85.07.30-033.28") and not guard.rijksregisternummer_valid("85.07.30-033.29")
+    assert guard.category_from_value("85.07.30-033.28") == "ssn"
+
+
+def test_tc_kimlik_value_validator():
+    assert guard.tc_kimlik_valid("10000000146") and not guard.tc_kimlik_valid("10000000147")
+    assert guard.category_from_value("10000000146") == "ssn"
+
+
+def test_personnummer_value_validator():
+    assert guard.personnummer_valid("811228-9874") and not guard.personnummer_valid("811228-9875")
+    assert guard.category_from_value("811228-9874") == "ssn"
+
+
+def test_steuer_id_value_validator():
+    assert guard.steuer_id_valid("86095742719") and not guard.steuer_id_valid("86095742718")
+    assert guard.category_from_value("86095742719") == "ssn"
+
+
+def test_nir_value_validator():
+    assert guard.nir_valid("255081416802538") and not guard.nir_valid("255081416802539")
+    assert guard.category_from_value("255081416802538") == "ssn"
+
+
+def test_imei_is_not_a_payment_card():
+    assert guard.category_from_value("490154203237518") is None
+    assert guard.category_from_values(["490154203237518"] * 3)[0] is None
+    for number in ("4111 1111 1111 1111", "5500005555555559", "378282246310005",
+                   "6011111111111117", "3530111333300000", "30569309025904",
+                   "6200000000000005", "6759649826438453"):
+        assert guard.category_from_value(number) == "card", number
+
+
+@pytest.mark.parametrize("name,category", [
+    ("vorname", "person_name"),
+    ("nachname", "person_name"),
+    ("familienname", "person_name"),
+    ("geburtsdatum", "dob"),
+    ("telefon", "phone"),
+    ("telefonnummer", "phone"),
+    ("handynummer", "phone"),
+    ("strasse", "address"),
+    ("anschrift", "address"),
+    ("wohnadresse", "address"),
+    ("passwort", "password"),
+    ("kontonummer", "iban"),
+])
+def test_german_name_detection(name, category):
+    assert guard.category_from_name(name) == category
+
+
+@pytest.mark.parametrize("name", ["telefon_provider", "passwort_policy", "nachname_count", "strassenname"])
+def test_german_name_detection_negatives(name):
+    assert guard.category_from_name(name) is None
+
+
+@pytest.mark.parametrize("name,category", [
+    ("nombre", "person_name"),
+    ("apellido", "person_name"),
+    ("apellidos", "person_name"),
+    ("fecha_nacimiento", "dob"),
+    ("telefono", "phone"),
+    ("celular", "phone"),
+    ("movil", "phone"),
+    ("direccion", "address"),
+    ("domicilio", "address"),
+    ("calle", "address"),
+    ("contrasena", "password"),
+    ("correo", "email"),
+    ("correo_electronico", "email"),
+])
+def test_spanish_name_detection(name, category):
+    assert guard.category_from_name(name) == category
+
+
+@pytest.mark.parametrize("name", ["fecha_entrega", "telefono_provider", "correo_verified", "apellido_count"])
+def test_spanish_name_detection_negatives(name):
+    assert guard.category_from_name(name) is None
+
+
+@pytest.mark.parametrize("name,category", [
+    ("prenom", "person_name"),
+    ("nom_famille", "person_name"),
+    ("nom_naissance", "person_name"),
+    ("date_naissance", "dob"),
+    ("date_de_naissance", "dob"),
+    ("telephone_portable", "phone"),
+    ("adresse", "address"),
+    ("adresse_postale", "address"),
+    ("mot_de_passe", "password"),
+    ("motdepasse", "password"),
+    ("courriel", "email"),
+    ("code_postal", "postcode"),
+])
+def test_french_name_detection(name, category):
+    assert guard.category_from_name(name) == category
+
+
+@pytest.mark.parametrize("name", ["nom_produit", "date_publication", "mot_cle", "courriel_verified"])
+def test_french_name_detection_negatives(name):
+    assert guard.category_from_name(name) is None
+
+
+@pytest.mark.parametrize("name,category", [
+    ("sobrenome", "person_name"),
+    ("nome_completo", "person_name"),
+    ("primeiro_nome", "person_name"),
+    ("data_nascimento", "dob"),
+    ("telefone", "phone"),
+    ("celular", "phone"),
+    ("endereco", "address"),
+    ("rua", "address"),
+    ("senha", "password"),
+    ("correio", "email"),
+    ("cpf", "ssn"),
+])
+def test_portuguese_name_detection(name, category):
+    assert guard.category_from_name(name) == category
+
+
+@pytest.mark.parametrize("name", ["data_entrega", "telefone_provider", "nome_produto", "senha_policy", "cpf_verified"])
+def test_portuguese_name_detection_negatives(name):
+    assert guard.category_from_name(name) is None
+
+
+@pytest.mark.parametrize("name,category", [
+    ("cognome", "person_name"),
+    ("nome_completo", "person_name"),
+    ("nome_proprio", "person_name"),
+    ("data_nascita", "dob"),
+    ("data_di_nascita", "dob"),
+    ("telefono", "phone"),
+    ("cellulare", "phone"),
+    ("indirizzo", "address"),
+    ("residenza", "address"),
+    ("domicilio", "address"),
+    ("codice_fiscale", "ssn"),
+])
+def test_italian_name_detection(name, category):
+    assert guard.category_from_name(name) == category
+
+
+@pytest.mark.parametrize("name", ["nome_prodotto", "data_evento", "telefono_provider", "codice_postale", "cognome_count"])
+def test_italian_name_detection_negatives(name):
+    assert guard.category_from_name(name) is None
+
+
+@pytest.mark.parametrize("name,category", [
+    ("imie", "person_name"),
+    ("nazwisko", "person_name"),
+    ("drugie_imie", "person_name"),
+    ("data_urodzenia", "dob"),
+    ("telefon", "phone"),
+    ("numer_telefonu", "phone"),
+    ("ulica", "address"),
+    ("adres", "address"),
+    ("haslo", "password"),
+    ("pesel", "ssn"),
+])
+def test_polish_name_detection(name, category):
+    assert guard.category_from_name(name) == category
+
+
+@pytest.mark.parametrize("name", ["data_rozliczenia", "telefon_provider", "nazwisko_count", "haslo_policy", "pesel_verified"])
+def test_polish_name_detection_negatives(name):
+    assert guard.category_from_name(name) is None
+
+
+@pytest.mark.parametrize("name,category", [
+    ("soyad", "person_name"),
+    ("soyadi", "person_name"),
+    ("isim", "person_name"),
+    ("dogum_tarihi", "dob"),
+    ("telefon", "phone"),
+    ("telefon_no", "phone"),
+    ("adres", "address"),
+    ("sokak", "address"),
+    ("sifre", "password"),
+    ("parola", "password"),
+    ("tc_kimlik_no", "ssn"),
+])
+def test_turkish_name_detection(name, category):
+    assert guard.category_from_name(name) == category
+
+
+@pytest.mark.parametrize("name", ["dogum_gunu", "telefon_provider", "isim_verified", "sifre_policy", "soyad_count"])
+def test_turkish_name_detection_negatives(name):
+    assert guard.category_from_name(name) is None
+
+
+@pytest.mark.parametrize("name,category", [
+    ("diagnosis", "special"), ("diagnoses", "special"), ("blood_type", "special"),
+    ("religion", "special"), ("ethnicity", "special"), ("sexual_orientation", "special"),
+    ("biometric_hash", "special"), ("biometric_template", "special"),
+    ("biometric_data", "special"), ("medical_history", "special"),
+])
+def test_special_name_detection(name, category):
+    assert guard.category_from_name(name) == category
+
+
+@pytest.mark.parametrize("name", ["condition", "race", "status", "insurance", "blood_pressure", "type"])
+def test_special_name_detection_negatives(name):
+    assert guard.category_from_name(name) is None
+
+
+def test_special_category_policy():
+    p = guard.policy_for(Connection("c", "duckdb", {"policy": {"categories": {"special": "deny"}}}))
+    assert p.action_for("special", ["diagnosis"])[0] == "deny"
+    assert p.action_for("special", ["religion"])[0] == "deny"
+    assert guard.kind_of("special") == "pii"
+
+
+@pytest.mark.parametrize("name,category", [
+    ("otp", "credential"), ("otp_code", "credential"), ("totp_seed", "credential"),
+    ("mfa_code", "credential"), ("recovery_code", "credential"), ("pin_code", "credential"),
+    ("backup_code", "credential"),
+])
+def test_one_time_code_name_detection(name, category):
+    assert guard.category_from_name(name) == category
+
+
+@pytest.mark.parametrize("name", ["pin", "pinned", "pincode", "shipping_code", "promo_code"])
+def test_one_time_code_name_detection_negatives(name):
+    assert guard.category_from_name(name) is None
+
+
+def test_one_time_codes_are_masked_by_default():
+    p = guard.policy_for(Connection("c", "duckdb", {}))
+    assert p.action_for("credential", ["otp"])[0] == "mask"
+    assert p.action_for("credential", ["pin_code"])[0] == "mask"
+
+
+@pytest.mark.parametrize("name,category", [
+    ("latitude", "location"), ("longitude", "location"), ("last_lat", "location"),
+    ("last_lng", "location"), ("geo_point", "location"), ("lat", "location"), ("lng", "location"),
+])
+def test_location_name_detection(name, category):
+    assert guard.category_from_name(name) == category
+
+
+@pytest.mark.parametrize("name", ["lateral", "flat_rate", "store_lat", "city_latitude", "station_lon", "latitude_count"])
+def test_location_name_detection_negatives(name):
+    assert guard.category_from_name(name) is None
+
+
+def test_location_category_policy():
+    p = guard.policy_for(Connection("c", "duckdb", {"policy": {"categories": {"location": "mask"}}}))
+    assert p.action_for("location", ["latitude"])[0] == "mask"
+    assert p.action_for("location", ["last_lng"])[0] == "mask"
+    assert guard.kind_of("location") == "pii"
+
+
+@pytest.mark.parametrize("name,category", [
+    ("mac_address", "ip"), ("home_address", "address"), ("address_line1", "address"),
+    ("address", "address"), ("street_address", "address"),
+])
+def test_non_postal_address_categories(name, category):
+    assert guard.category_from_name(name) == category
+
+
+@pytest.mark.parametrize("name", ["contract_address", "wallet_address", "memory_address"])
+def test_non_postal_addresses_are_not_addresses(name):
+    assert guard.category_from_name(name) is None
+
+
+@pytest.mark.parametrize("name", ["nombre_producto", "nombre_ciudad", "sehir_isim", "parola_chiave", "blood_pressure_unit"])
+def test_words_with_a_second_meaning_stay_without_a_category(name):
+    assert guard.category_from_name(name) is None
+
+
+@pytest.mark.parametrize("name", ["nombre_cliente", "primer_nombre", "fecha_de_nacimiento", "nom_de_famille"])
+def test_name_words_next_to_a_word_for_a_person(name):
+    assert guard.category_from_name(name) in ("person_name", "dob")
+
+
+def test_national_card_networks_are_cards():
+    assert guard.category_from_value("2200000000000004") == "card"      # Mir
+    assert guard.category_from_value("9792030394440796") == "card"      # Troy
+
+
+def test_a_column_of_order_numbers_is_not_a_national_number():
+    rows = [str(20260000000 + i * 7919) for i in range(200)]
+    assert guard.category_from_values(rows)[0] is None

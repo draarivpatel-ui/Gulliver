@@ -527,6 +527,18 @@ def test_cli_files_formats_exit_codes_and_output(state, tmp_path, capsys):
     assert "| GV001 | select-star | warn |" in md
 
 
+def test_cli_rules_explains_one_rule_and_unknown_names_closest(capsys):
+    assert main(["rules", "GV005"]) == 0
+    out = capsys.readouterr().out
+    assert "GV005" in out and "default severity:" in out and "what:" in out and "docs: https://" in out
+    assert main(["rules", "GM001", "GV001", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [r["rule"] for r in data["rules"]] == ["GM001", "GV001"]
+    assert main(["rules", "GV0050"]) == 2
+    err = capsys.readouterr().err
+    assert "unknown rule GV0050" in err and "Did you mean GV005?" in err
+
+
 @pytest.mark.parametrize("as_json", [True, False])
 @pytest.mark.parametrize("kind", ["folder", "missing_folder"])
 def test_cli_files_output_path_errors(state, tmp_path, capsys, kind, as_json):

@@ -1,0 +1,4 @@
+# The example was checked with the steps in pipeline.py (Gulliver 0.9.0, Python 3.14).
+# Airflow itself was not installed in the check environment; the DAG uses the
+# standard BashOperator of Airflow 2 and 3 (apache-airflow>=2.9).
+apache-airflow>=2.9

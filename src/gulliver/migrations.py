@@ -17,6 +17,18 @@ as "not a read":
   GM010  long-transaction               several locking statements, or DDL plus a backfill, in one transaction
   GM011  concurrently-in-transaction    CREATE / DROP INDEX CONCURRENTLY cannot run inside a transaction
   GM012  full-table-write               UPDATE / DELETE without WHERE, or TRUNCATE
+  GM013  blocking-maintenance           VACUUM FULL, CLUSTER, REINDEX without CONCURRENTLY (Postgres)
+  GM014  volatile-default               a new column whose default differs per row rewrites the table (Postgres)
+  GM015  explicit-table-lock            LOCK TABLE stops the other sessions (Postgres)
+  GM016  blocking-view-refresh          REFRESH MATERIALIZED VIEW without CONCURRENTLY blocks readers (Postgres)
+  GM017  disabled-triggers              DISABLE TRIGGER, session_replication_role = replica (Postgres)
+  GM018  risky-column-type              money, char(n), timestamp without time zone (Postgres)
+  GM019  small-primary-key              an int or serial primary key runs out of numbers
+  GM020  replace-table                  CREATE OR REPLACE TABLE drops the old table and its rows
+  GM021  grant-to-public                GRANT ... TO PUBLIC gives every user the rights, now and later
+  GM022  logged-switch-rewrite          SET LOGGED / SET UNLOGGED rewrites the table (Postgres)
+  GM023  drop-constraint                a key or check that kept the data right is gone
+  GM024  missing-lock-timeout           ALTER TABLE without SET lock_timeout first (Postgres)
 
 A table the same migration creates is new and empty, so nothing on it locks or breaks anyone: the lock and
 NOT NULL rules skip it. With table sizes (a connection's catalog metadata, free) the lock rules become errors
@@ -55,6 +67,18 @@ RULES = {
     "GM010": "long-transaction",
     "GM011": "concurrently-in-transaction",
     "GM012": "full-table-write",
+    "GM013": "blocking-maintenance",
+    "GM014": "volatile-default",
+    "GM015": "explicit-table-lock",
+    "GM016": "blocking-view-refresh",
+    "GM017": "disabled-triggers",
+    "GM018": "risky-column-type",
+    "GM019": "small-primary-key",
+    "GM020": "replace-table",
+    "GM021": "grant-to-public",
+    "GM022": "logged-switch-rewrite",
+    "GM023": "drop-constraint",
+    "GM024": "missing-lock-timeout",
 }
 # id -> (default severity, what it means, how to fix)
 RULE_DOCS: dict[str, tuple[str, str, str]] = {
@@ -96,11 +120,52 @@ RULE_DOCS: dict[str, tuple[str, str, str]] = {
     "GM012": ("warn", "UPDATE or DELETE without WHERE (or TRUNCATE) touches every row in one statement: a long "
                       "lock, a long transaction and a lot of write-ahead log.",
               "Backfill in batches with a WHERE on the key, or confirm the table is small."),
+    "GM013": ("error", "VACUUM FULL and CLUSTER rewrite a table while every reader and writer waits; REINDEX "
+                       "blocks writes (Postgres).",
+              "REINDEX: use REINDEX ... CONCURRENTLY (Postgres 12+). VACUUM FULL / CLUSTER: use a plain VACUUM, "
+              "or the pg_repack extension."),
+    "GM014": ("warn", "A new column with a volatile DEFAULT (or a serial type) differs per row, so Postgres rewrites "
+                      "the whole table under an exclusive lock.",
+              "Add the column without a default, set the default for new rows, then fill old rows in batches."),
+    "GM015": ("warn", "LOCK TABLE stops other sessions until the transaction ends; without a mode Postgres "
+                      "takes the heaviest lock, ACCESS EXCLUSIVE (Postgres).",
+              "Let the statement that needs a lock take it itself, and set lock_timeout first."),
+    "GM016": ("warn", "REFRESH MATERIALIZED VIEW without CONCURRENTLY locks the view, so every reader waits "
+                      "until the refresh is done (Postgres).",
+              "Use REFRESH MATERIALIZED VIEW CONCURRENTLY (it needs a unique index on the view)."),
+    "GM017": ("error", "DISABLE TRIGGER ALL switches off foreign keys until they are enabled again, and "
+                       "session_replication_role = replica does the same for the whole session (Postgres).",
+              "Load rows in the right order, or make the constraint DEFERRABLE."),
+    "GM018": ("info", "money depends on a server setting, char(n) pads with spaces, and timestamp without time "
+                      "zone forgets the time zone.",
+              "Use numeric, text, and timestamptz instead."),
+    "GM019": ("info", "An int or serial primary key runs out at 2,147,483,647 (smallint at 32,767), and changing "
+                      "it later rewrites the table.",
+              "Use bigint GENERATED ALWAYS AS IDENTITY from the start."),
+    "GM020": ("warn", "CREATE OR REPLACE TABLE drops the existing table and its rows before it is recreated in "
+                      "one statement.",
+              "Write to a new name and swap, or keep a copy of the old rows."),
+    "GM021": ("warn", "GRANT ... TO PUBLIC gives every user who can log in the rights in the statement, today "
+                      "and in the future.",
+              "Create a role for it and grant the rights to that role instead."),
+    "GM022": ("warn", "SET UNLOGGED / SET LOGGED rewrites the whole table under an exclusive lock; an unlogged "
+                      "table also loses rows after a crash (Postgres).",
+              "Create the table with the setting you need; do not switch an existing table."),
+    "GM023": ("warn", "Without the constraint the database accepts the rows it kept out: duplicates without a "
+                      "primary key, orphans without a foreign key. Logical replication needs the primary key too.",
+              "Add the new constraint in the same migration, or make sure nothing relies on the old one."),
+    "GM024": ("info", "ALTER TABLE without SET lock_timeout first: a statement that waits for a lock makes every "
+                      "new query wait behind it (Postgres).",
+              "Put SET lock_timeout = '5s' (or SET LOCAL) before the first statement that locks an existing "
+              "table, then try again if it gives up."),
 }
 SEVERITY_ORDER = {"error": 0, "warn": 1, "info": 2}
-SIZE_RULES = frozenset({"GM002", "GM005", "GM007", "GM008", "GM012"})  # how bad depends on the table size
-NEW_TABLE_SKIPS = frozenset({"GM001", "GM002", "GM003", "GM005", "GM007", "GM008", "GM009", "GM012"})
-POSTGRES_ONLY = frozenset({"GM002", "GM007", "GM008", "GM011"})
+# how bad these are depends on the table size
+SIZE_RULES = frozenset({"GM002", "GM005", "GM007", "GM008", "GM012", "GM013", "GM014", "GM022"})
+NEW_TABLE_SKIPS = frozenset({"GM001", "GM002", "GM003", "GM005", "GM007", "GM008", "GM009", "GM012", "GM013", "GM014",
+                             "GM015", "GM016", "GM020", "GM022", "GM023"})
+POSTGRES_ONLY = frozenset({"GM002", "GM007", "GM008", "GM011", "GM013", "GM014", "GM015", "GM016", "GM017", "GM018",
+                           "GM022", "GM024"})
 BIG_TABLE_ROWS = 1_000_000
 SMALL_TABLE_ROWS = 10_000
 MAX_FINDINGS = 200
@@ -108,6 +173,22 @@ MAX_STATEMENTS = 2_000
 MODES = ("auto", "on", "off")
 
 _DDL_START = re.compile(r"(?i)(?:ALTER|CREATE|DROP|TRUNCATE)\b")
+_COMMENT = re.compile(r"""('(?:[^']|'')*'|"(?:[^"]|"")*")|--[^\n]*|/\*.*?\*/""", re.S)
+# commands sqlglot does not model: it gives them back as plain text
+_REF = r'(?:"[^"]+"|[\w$]+)(?:\s*\.\s*(?:"[^"]+"|[\w$]+))*'
+_VACUUM = re.compile(rf"(?i)VACUUM\s*(?P<options>\([^)]*\)|(?:\s*\b(?:FULL|FREEZE|VERBOSE|ANALYZE)\b)*)\s*(?P<table>{_REF})?")
+_CLUSTER = re.compile(rf"(?i)CLUSTER\b\s*(?:\([^)]*\)|VERBOSE\b)?\s*(?P<table>{_REF})?")
+_REINDEX = re.compile(rf"(?i)REINDEX\s*(?:\([^)]*\))?\s*(?P<kind>TABLE|INDEX|SCHEMA|DATABASE|SYSTEM)\s+(?P<name>{_REF})")
+_REFRESH = re.compile(rf"(?i)REFRESH\s+MATERIALIZED\s+VIEW\s+(?P<table>{_REF})(?P<rest>.*)", re.S)
+_LOCK = re.compile(r"(?i)LOCK\s+(?:TABLE\s+)?(?:ONLY\s+)?(?P<tables>.+?)(?:\s+IN\s+(?P<mode>[A-Z ]+?)\s+MODE)?"
+                   r"(?:\s+NOWAIT)?\s*;?$", re.S)
+_TRIGGER = re.compile(rf"(?i)ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?P<table>{_REF})\s+"
+                      rf"(?P<action>DISABLE|ENABLE(?:\s+(?:REPLICA|ALWAYS))?)\s+TRIGGER\s+(?P<trigger>{_REF})\s*;?$")
+_GRANT = re.compile(r"(?i)GRANT\s+(?P<rights>.+?)\s+ON\s+(?P<object>.+?)\s+TO\s+(?P<roles>.+)$", re.S)
+_WITH_DATA = re.compile(r"(?i)\s+WITH\s+(?:NO\s+)?DATA\s*;?\s*$")  # end of CREATE ... AS; sqlglot reads it for tables only
+_LIGHT_LOCKS = frozenset({"ACCESS SHARE", "ROW SHARE", "ROW EXCLUSIVE", "SHARE UPDATE EXCLUSIVE"})
+_READ_RIGHTS = frozenset({"SELECT", "USAGE", "CONNECT", "EXECUTE"})
+_BIG_INT_DIALECTS = frozenset({"bigquery", "snowflake", "sqlite", "clickhouse"})  # INT is 64 bits, or no serial key
 # Flyway V1__init.sql / R__view.sql, numbered 0001_init.sql or 20240101120000_add_x.sql, *.up.sql / *.down.sql
 _MIGRATION_FILE = re.compile(r"(?i)(?:[VUR]\d*(?:[._]\d+)*__\w[\w.\- ]*|\d{3,}[_\-]\w[\w.\- ]*|[\w.\- ]+\.(?:up|down))\.sql")
 _MIGRATION_DIRS = frozenset({"migrations", "migration", "migrate", "db_migrations", "flyway", "alembic",
@@ -203,6 +284,50 @@ def _has_value_for_old_rows(column: exp.ColumnDef) -> bool:
     return dtype is not None and "SERIAL" in dtype.sql().upper()
 
 
+def _risky_type(column: exp.ColumnDef, dialect: str) -> str | None:
+    """What is wrong with the type of a column, for GM018."""
+    dtype = column.args.get("kind")
+    why = {exp.DataType.Type.MONEY: "depends on a server setting; use numeric",
+           exp.DataType.Type.CHAR: "pads with spaces; use text",
+           exp.DataType.Type.TIMESTAMP: "forgets the time zone; use timestamptz"}.get(
+        dtype.this if isinstance(dtype, exp.DataType) else None)
+    return f"{column.name} is {dtype.sql(dialect=dialect).lower()}, which {why}" if why else None
+
+
+def _small_key(table: exp.Schema) -> tuple[str, str, str] | None:
+    """(column, type, last number) when the primary key is one column of a small whole-number type, for GM019."""
+    limits = {exp.DataType.Type.INT: "2,147,483,647", exp.DataType.Type.SERIAL: "2,147,483,647",
+              exp.DataType.Type.SMALLINT: "32,767", exp.DataType.Type.SMALLSERIAL: "32,767"}
+    columns = {c.name.lower(): c for c in table.expressions if isinstance(c, exp.ColumnDef)}
+    keys = [name for name, c in columns.items()
+            if any(isinstance(k, exp.PrimaryKeyColumnConstraint) for k in _constraint_kinds(c))]
+    for key in table.find_all(exp.PrimaryKey):
+        keys += [part.name.lower() for part in key.expressions]
+    column = columns.get(keys[0]) if len(keys) == 1 else None
+    dtype = column.args.get("kind") if column is not None else None
+    if not isinstance(dtype, exp.DataType) or dtype.this not in limits:
+        return None
+    return column.name, dtype.sql(dialect="postgres").lower(), limits[dtype.this]
+
+
+def _volatile_default(column: exp.ColumnDef) -> str | None:
+    dtype = column.args.get("kind")
+    if isinstance(dtype, exp.DataType) and dtype.this in (
+            exp.DataType.Type.SERIAL, exp.DataType.Type.BIGSERIAL, exp.DataType.Type.SMALLSERIAL):
+        return dtype.sql().lower()
+    for kind in _constraint_kinds(column):
+        if isinstance(kind, exp.DefaultColumnConstraint) and kind.this is not None:
+            expr = kind.this
+            if isinstance(expr, exp.Uuid):
+                return "gen_random_uuid()"
+            if isinstance(expr, exp.Rand):
+                return "random()"
+            if isinstance(expr, exp.Anonymous) and expr.name.lower() in (
+                    "uuid_generate_v4", "clock_timestamp", "nextval"):
+                return expr.sql().lower()
+    return None
+
+
 def _is_not_null(column: exp.ColumnDef) -> bool:
     for kind in _constraint_kinds(column):
         if isinstance(kind, exp.PrimaryKeyColumnConstraint):
@@ -212,9 +337,9 @@ def _is_not_null(column: exp.ColumnDef) -> bool:
     return False
 
 
-def _statement(tree: exp.Expression, dialect: str, in_tx: bool) -> list[tuple[str, str, str | None]]:
-    """(rule, message, table) for one parsed statement."""
-    out: list[tuple[str, str, str | None]] = []
+def _statement(tree: exp.Expression, dialect: str, in_tx: bool) -> list[tuple]:
+    """(rule, message, table[, severity]) for one parsed statement."""
+    out: list[tuple] = []
     if isinstance(tree, exp.Alter) and str(tree.args.get("kind") or "").upper() == "TABLE":
         table = _name(tree.this)
         shown = table or "the table"
@@ -224,6 +349,14 @@ def _statement(tree: exp.Expression, dialect: str, in_tx: bool) -> list[tuple[st
                 if _is_not_null(action) and not _has_value_for_old_rows(action):
                     out.append(("GM001", f"{shown}: new column {col} is NOT NULL and has no DEFAULT, so the "
                                          "statement fails when the table has rows", table))
+                risky = _risky_type(action, dialect)
+                if risky:
+                    out.append(("GM018", f"{shown}: new column {risky}", table))
+                volatile = _volatile_default(action)
+                if volatile:
+                    out.append(("GM014", f"{shown}: new column {col} has a volatile default ({volatile}) that "
+                                         "differs per row, so Postgres rewrites the whole table under an "
+                                         "exclusive lock", table))
                 if not action.args.get("exists"):
                     out.append(("GM006", f"{shown}: ADD COLUMN {col} has no IF NOT EXISTS", table))
             elif isinstance(action, exp.Drop):
@@ -233,6 +366,16 @@ def _statement(tree: exp.Expression, dialect: str, in_tx: bool) -> list[tuple[st
                     out.append(("GM003", f"{shown}: drops column {cols or '(unnamed)'}", table))
                     if not action.args.get("exists"):
                         out.append(("GM006", f"{shown}: DROP COLUMN {cols} has no IF EXISTS", table))
+                elif kind == "CONSTRAINT":
+                    names = [c.name for c in action.args.get("tables") or [] if getattr(c, "name", "")]
+                    what = ", ".join(names) or "(unnamed)"
+                    hint = ""
+                    for suffix, label in (("_pkey", "a primary key"), ("_fkey", "a foreign key"),
+                                          ("_key", "a unique key"), ("_check", "a check")):
+                        if any(n.endswith(suffix) for n in names):
+                            hint = f" (the name suggests {label})"
+                            break
+                    out.append(("GM023", f"{shown}: drops constraint {what}{hint}", table))
             elif isinstance(action, exp.AlterColumn):
                 col = action.name
                 if action.args.get("dtype") is not None:
@@ -253,6 +396,15 @@ def _statement(tree: exp.Expression, dialect: str, in_tx: bool) -> list[tuple[st
                     what = "PRIMARY KEY" if exp.PrimaryKey in kinds else "UNIQUE"
                     out.append(("GM008", f"{shown}: adds a {what} constraint, which builds its index while "
                                          "writes are blocked", table))
+            elif isinstance(action, exp.AlterSet):
+                option_expr = action.args.get("option")
+                option = (option_expr.name if isinstance(option_expr, exp.Var) else str(option_expr or "")).upper()
+                if option == "UNLOGGED":
+                    out.append(("GM022", f"{shown}: SET UNLOGGED rewrites the whole table under an exclusive "
+                                         "lock, and rows can be lost after a crash", table))
+                elif option == "LOGGED":
+                    out.append(("GM022", f"{shown}: SET LOGGED rewrites the whole table under an exclusive "
+                                         "lock", table))
             elif isinstance(action, exp.RenameColumn):
                 out.append(("GM009", f"{shown}: renames column {action.this.name} to "
                                      f"{action.args['to'].name}", table))
@@ -272,12 +424,27 @@ def _statement(tree: exp.Expression, dialect: str, in_tx: bool) -> list[tuple[st
                                      "blocks writes while the index is built", table))
             if not tree.args.get("exists"):
                 out.append(("GM006", f"CREATE INDEX {index} has no IF NOT EXISTS", table))
-        elif kind == "TABLE" and not tree.args.get("exists") and not tree.args.get("replace"):
+        elif kind == "TABLE":
             target = tree.this.this if isinstance(tree.this, exp.Schema) else tree.this
+            properties = tree.args.get("properties")
             temporary = any(isinstance(p, exp.TemporaryProperty)
-                            for p in (tree.args.get("properties").expressions if tree.args.get("properties") else []))
+                            for p in (properties.expressions if properties else []))
+            name = _name(target)
+            shown = name or "the table"
             if not temporary:
-                out.append(("GM006", f"CREATE TABLE {_name(target) or '?'} has no IF NOT EXISTS", None))
+                if tree.args.get("replace"):
+                    out.append(("GM020", f"{shown}: CREATE OR REPLACE TABLE drops the old table and its rows", name))
+                elif not tree.args.get("exists"):
+                    out.append(("GM006", f"CREATE TABLE {name or '?'} has no IF NOT EXISTS", None))
+            if not temporary and isinstance(tree.this, exp.Schema):
+                for column in tree.this.expressions:
+                    risky = _risky_type(column, dialect) if isinstance(column, exp.ColumnDef) else None
+                    if risky:
+                        out.append(("GM018", f"{shown}: column {risky}", name))
+                small = None if dialect in _BIG_INT_DIALECTS else _small_key(tree.this)
+                if small:
+                    out.append(("GM019", f"{shown}: primary key {small[0]} is {small[1]}, which runs out at "
+                                         f"{small[2]}; use bigint", name))
     elif isinstance(tree, exp.Drop):
         kind = str(tree.args.get("kind") or "").upper()
         names = [n for n in (_name(t) for t in tree.args.get("tables") or [tree.this]) if n]
@@ -306,7 +473,90 @@ def _statement(tree: exp.Expression, dialect: str, in_tx: bool) -> list[tuple[st
         for t in tree.expressions:
             out.append(("GM012", f"{_name(t) or 'the table'}: TRUNCATE removes every row and takes an exclusive "
                                  "lock", _name(t)))
+    elif _setting(tree, "session_replication_role") == "replica":
+        out.append(("GM017", "SET session_replication_role = replica switches off foreign keys and triggers for the "
+                             "whole session", None))
     return out
+
+
+def _setting(tree: exp.Expression, name: str) -> str | None:
+    """The value a SET statement gives to `name`, in lower case, or None."""
+    for item in tree.expressions if isinstance(tree, exp.Set) else []:
+        pair = item.this
+        if isinstance(pair, exp.EQ) and pair.this.name.lower() == name:
+            return (pair.expression.name or pair.expression.sql()).lower()
+    return None
+
+
+def _raw_statement(text: str, dialect: str) -> list[tuple] | None:
+    """(rule, message, table[, severity]) for the commands sqlglot does not model; None for any other statement."""
+    text = _COMMENT.sub(lambda m: m.group(1) or " ", text).strip()
+
+    def plain(ref: str | None) -> str | None:
+        return re.sub(r"\s*\.\s*", ".", ref).replace('"', "").strip().lower() if ref else None
+
+    grant = _GRANT.match(text)
+    if grant:
+        if not re.search(r"(?i)(?:^|,)\s*(?:ROLE\s+)?PUBLIC\b", grant["roles"]):
+            return []
+        rights = [r.strip().upper() for r in re.sub(r"\([^)]*\)", "", grant["rights"]).split(",")]
+        target = re.sub(r"(?i)^TABLE\s+", "", " ".join(grant["object"].split()))
+        return [("GM021", f"GRANT {', '.join(rights)} ON {target} TO PUBLIC gives every user these rights, now and in "
+                          "the future", plain(target) if re.fullmatch(_REF, target) else None,
+                 "warn" if _READ_RIGHTS.issuperset(rights) else "error")]
+    if dialect != "postgres":
+        return None
+    first = text.split(None, 1)[0].upper() if text else ""
+    trigger = _TRIGGER.match(text)
+    if trigger:
+        table, name = plain(trigger["table"]), trigger["trigger"]
+        if trigger["action"].upper() != "DISABLE":
+            return []
+        if name.upper() == "ALL":
+            return [("GM017", f"{table}: DISABLE TRIGGER ALL switches off foreign keys until they are enabled again; "
+                              "broken references can get in and stay", table)]
+        what = "the triggers people made do" if name.upper() == "USER" else f"the work of trigger {name} does"
+        return [("GM017", f"{table}: DISABLE TRIGGER {name}: {what} not happen until somebody enables it again", table,
+                 "warn")]
+    if first.startswith("VACUUM"):
+        m = _VACUUM.match(text)
+        if not re.search(r"(?i)\bFULL\b(?!\s+(?:FALSE|OFF|0)\b)", m["options"] or ""):
+            return []
+        table = plain(m["table"])
+        return [("GM013", f"{table or 'every table'}: VACUUM FULL rewrites the whole table while every reader and "
+                          "writer waits", table)]
+    if first == "CLUSTER":
+        table = plain(_CLUSTER.match(text)["table"])
+        return [("GM013", f"{table or 'every clustered table'}: CLUSTER rewrites the whole table while every reader "
+                          "and writer waits", table)]
+    if first.startswith("REINDEX"):
+        m = _REINDEX.match(text)
+        if m is None or re.search(r"(?i)\bCONCURRENTLY\b", text):
+            return []
+        kind, name = m["kind"].lower(), plain(m["name"])
+        return [("GM013", f"REINDEX {kind.upper()} {name} without CONCURRENTLY blocks writes until it is done",
+                 name if kind == "table" else None)]
+    if first == "REFRESH":
+        m = _REFRESH.match(text)
+        if m is None or m["table"].upper() == "CONCURRENTLY":
+            return []
+        view = plain(m["table"])
+        if re.search(r"(?i)\bWITH\s+NO\s+DATA\b", m["rest"]):
+            return [("GM016", f"{view}: REFRESH MATERIALIZED VIEW ... WITH NO DATA empties the view, so it cannot be "
+                              "read until the next refresh", view)]
+        return [("GM016", f"{view}: REFRESH MATERIALIZED VIEW without CONCURRENTLY blocks every reader until the "
+                          "refresh is done", view)]
+    if first == "LOCK":
+        m = _LOCK.match(text)
+        if m is None:
+            return []
+        mode = " ".join((m["mode"] or "ACCESS EXCLUSIVE").upper().split())
+        light = mode in _LIGHT_LOCKS
+        what = "takes a light lock" if light else "stops other sessions"
+        return [("GM015", f"{table}: LOCK TABLE in {mode} mode {what} until the transaction ends", table,
+                 "info" if light else "warn")
+                for table in (plain(re.sub(r"(?i)^\s*ONLY\s+|[\s*]+$", "", ref)) for ref in m["tables"].split(","))]
+    return None
 
 
 def _transaction_edge(text: str) -> str | None:
@@ -340,7 +590,10 @@ def _locked_tables(tree: exp.Expression) -> list[str]:
 
 
 def _created_table(tree: exp.Expression) -> str | None:
-    if isinstance(tree, exp.Create) and str(tree.args.get("kind") or "").upper() == "TABLE":
+    """The table a statement creates. A new materialized view counts too: nobody reads it yet."""
+    if not isinstance(tree, exp.Create):
+        return None
+    if str(tree.args.get("kind") or "").upper() == "TABLE" or tree.find(exp.MaterializedProperty):
         return _name(tree.this.this if isinstance(tree.this, exp.Schema) else tree.this)
     return None
 
@@ -366,6 +619,8 @@ def lint_statements(statements: list[tuple[int, str]], dialect: str = "postgres"
     tx_start: int | None = None
     tx_locked: dict[str, int] = {}      # existing table -> first statement that locks it, in the open transaction
     tx_backfill: int | None = None
+    lock_timeout_set = False
+    first_lock: tuple[int, str] | None = None
 
     def close_transaction() -> None:
         nonlocal tx_start, tx_backfill
@@ -391,23 +646,40 @@ def lint_statements(statements: list[tuple[int, str]], dialect: str = "postgres"
             close_transaction()
             tx_start = number if edge == "begin" else None
             continue
-        tree = _parse(text, dialect)
-        if tree is None or isinstance(tree, exp.Command):
-            if _DDL_START.match(text):
-                checked += 1
-                unchecked.append({"statement": number, "reason": "Gulliver does not model this DDL form; it was "
-                                                                 "not checked"})
-            continue
-        if not isinstance(tree, (exp.Alter, exp.Create, exp.Drop, exp.Update, exp.Delete, exp.TruncateTable)):
-            continue
+        entries = _raw_statement(text, dialect)
+        tree = _parse(_WITH_DATA.sub("", text), dialect) if entries is None else None
+        if entries is None:
+            if isinstance(tree, exp.Set):
+                lock_timeout_set = lock_timeout_set or _setting(tree, "lock_timeout") is not None
+            elif tree is None or isinstance(tree, exp.Command):
+                if _DDL_START.match(text):
+                    checked += 1
+                    unchecked.append({"statement": number, "reason": "Gulliver does not model this DDL form; it was "
+                                                                     "not checked"})
+                continue
+            elif not isinstance(tree, (exp.Alter, exp.Create, exp.Drop, exp.Update, exp.Delete, exp.TruncateTable)):
+                continue
+            entries = _statement(tree, dialect, tx_start is not None)
+            if isinstance(tree, exp.Set) and not entries:
+                continue
         checked += 1
-        for rule, message, table in _statement(tree, dialect, tx_start is not None):
+        for rule, message, table, *severity in entries:
             if rule in POSTGRES_ONLY and dialect != "postgres":
                 continue
             is_new = table is not None and any(_matches(table, c) for c in created)
             if is_new and rule in NEW_TABLE_SKIPS:
                 continue
-            findings.append(MigrationFinding(rule, RULE_DOCS[rule][0], message, number, table))
+            findings.append(MigrationFinding(rule, severity[0] if severity else RULE_DOCS[rule][0], message, number,
+                                             table))
+        if tree is None:
+            continue
+        altered = _name(tree.this) if (isinstance(tree, exp.Alter)
+                                       and str(tree.args.get("kind") or "").upper() == "TABLE") else None
+        if altered and any(isinstance(a, exp.AddConstraint) for a in tree.args.get("actions") or []):
+            for f in findings:
+                if f.rule == "GM023" and f.severity != "info" and f.table and _matches(f.table, altered):
+                    f.severity = "info"
+                    f.message += "; this migration adds a constraint to the table again"
         if tx_start is not None:
             for locked in _locked_tables(tree):
                 if not any(_matches(locked, c) for c in created):
@@ -416,6 +688,8 @@ def lint_statements(statements: list[tuple[int, str]], dialect: str = "postgres"
             target = _name(tree.this)
             if not (target and any(_matches(target, c) for c in created)):
                 tx_backfill = tx_backfill or number
+        if altered and first_lock is None and not lock_timeout_set and not any(_matches(altered, c) for c in created):
+            first_lock = (number, altered)
         new = _created_table(tree)
         if new:
             created.add(new)
@@ -426,6 +700,11 @@ def lint_statements(statements: list[tuple[int, str]], dialect: str = "postgres"
                     for k in ("this", "db", "catalog")):
                 quoted[plain] = TableRef(node, dialect).sql()
     close_transaction()
+    if first_lock is not None and dialect == "postgres":
+        findings.append(MigrationFinding(
+            "GM024", RULE_DOCS["GM024"][0],
+            f"{first_lock[1]}: ALTER TABLE without SET lock_timeout first: while it waits for its lock, every new query "
+            "on the table waits behind it", first_lock[0], first_lock[1]))
 
     if table_info is not None:
         refs = sorted({f.table for f in findings if f.table})

@@ -179,7 +179,7 @@ baseline = "gulliver-baseline.json"         # relative to gulliver.toml; see Bas
 
 `[lint]` applies to files mode only. `gulliver lint "SQL"`, preflight and the run gate are not changed by it.
 
-DDL and migration files have their own rules (GM001-GM012, `--migrations` or `[lint] migrations`): see
+DDL and migration files have their own rules (GM001-GM024, `--migrations` or `[lint] migrations`): see
 [migrations.md](migrations.md).
 
 ## Output formats

@@ -65,6 +65,33 @@ def test_sequence_limits(last, kind, severity):
     assert [f["severity"] for f in found] == ([severity] if severity else [])
 
 
+def test_autovacuum_off_table_is_warn_and_server_is_error():
+    def run(sql):
+        return [("on",)] if "pg_settings" in sql else [("events",)]
+
+    found = health._autovacuum_off(run)
+    assert [(f["rule"], f["name"], f["severity"], f["object"]) for f in found] == [
+        ("GH015", "autovacuum-off", "warn", "events")]
+    assert "ALTER TABLE events RESET (autovacuum_enabled);" in found[0]["fix"]
+
+    def run_off(sql):
+        return [("off",)] if "pg_settings" in sql else []
+
+    found = health._autovacuum_off(run_off)
+    assert [(f["rule"], f["severity"], f["object"]) for f in found] == [("GH015", "error", "server")]
+    assert health._autovacuum_off(lambda sql: [("on",)] if "pg_settings" in sql else []) == []
+
+
+def test_blocked_sessions_reports_the_blocker():
+    found = health._blocked_sessions(_run([(42, "idle in transaction", 120, 3)]))
+    assert [(f["rule"], f["name"], f["severity"], f["object"]) for f in found] == [
+        ("GH016", "blocked-sessions", "warn", "pid 42")]
+    assert "120s" in found[0]["message"] and "3 other session(s)" in found[0]["message"]
+    assert found[0]["fix"] == "SELECT pg_terminate_backend(42);"   # cancel does nothing for an idle session
+    assert health._blocked_sessions(_run([(7, "active", 5, 1)]))[0]["fix"] == "SELECT pg_cancel_backend(7);"
+    assert health._blocked_sessions(_run([])) == []
+
+
 def test_connections():
     assert health._connections(_run([(50, 97, 1)])) == []
     assert health._connections(_run([(80, 97, 1)]))[0]["severity"] == "warn"

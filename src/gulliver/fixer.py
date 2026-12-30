@@ -382,6 +382,31 @@ def _fix_not_in(tree: exp.Expression, dialect: str, changes: _Log) -> None:
             not_node.replace(repl)
 
 
+# -- DISTINCT inside IN/EXISTS (GV034) -----------------------------------------------------
+def _fix_distinct_in(tree: exp.Expression, dialect: str, changes: _Log) -> None:
+    """IN / EXISTS do not care about duplicates, so DISTINCT in their subquery can go.
+
+    Skips a subquery with LIMIT, OFFSET or DISTINCT ON, where removing DISTINCT changes the rows."""
+    for node in list(tree.find_all(exp.In, exp.Exists)):
+        query = node.args.get("query") if isinstance(node, exp.In) else node.this
+        sub = query.this if isinstance(query, exp.Subquery) else query
+        if not isinstance(sub, exp.Select):
+            continue
+        distinct = sub.args.get("distinct")
+        if distinct is None:
+            continue
+        if sub.args.get("limit") or sub.args.get("offset") or (isinstance(distinct, exp.Distinct) and distinct.args.get("on")):
+            continue
+        before = node.sql(dialect=dialect)
+        sub.set("distinct", None)
+        after = node.sql(dialect=dialect)
+        if not changes.offer(Change("GV034", SAME, before, after,
+                                    "IN and EXISTS only test whether a row exists, so duplicates in the subquery "
+                                    "do not change the result. Without DISTINCT the database can skip the hash or "
+                                    "sort that removes them.")):
+            sub.set("distinct", distinct)
+
+
 # -- result-changing rewrites (opt-in) -----------------------------------------------------
 def _fix_limit(tree: exp.Expression, dialect: str, limit: int, changes: _Log) -> None:
     outer = _outer_select(tree)
@@ -448,6 +473,7 @@ def _rewrite(sql: str, dialect: str, mode: str, limit: int, table_info: dict[str
                         " yet (NULLs, dates and column aliases work "
                         "differently there). Read `remaining` and fix those by hand."}, []
     _fix_ranges(statement.select, dialect, table_columns(table_info), mode, changes)
+    _fix_distinct_in(statement.select, dialect, changes)
     if mode == "all":
         _fix_not_in(statement.select, dialect, changes)
         _fix_approx(statement.select, dialect, changes)

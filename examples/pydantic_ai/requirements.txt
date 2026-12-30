@@ -1,0 +1,2 @@
+# Versions tested with the example in December 2026.
+pydantic-ai==2.85.0

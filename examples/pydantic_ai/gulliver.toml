@@ -1,0 +1,10 @@
+# The connection and the limits of the example. Paths are relative to this folder.
+default_connection = "local"
+
+[connections.local]
+engine = "duckdb"
+path = "demo.duckdb"
+
+[budget]
+max_bytes = 1000000000        # DuckDB is free, so the scan is the budget
+rehearse_over_bytes = 100000000

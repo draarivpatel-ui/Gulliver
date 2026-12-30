@@ -426,6 +426,52 @@ def test_diff_identical(settings):
     assert r["left_rows"] == r["right_rows"] == 20_000
 
 
+def test_diff_markdown_same_rows(demo_db, state, capsys):
+    args = ["diff", "--dsn", demo_db, "--left", "events", "--right", "events", "--key", "event_id"]
+    assert main([*args, "--format", "markdown"]) == 0
+    text = capsys.readouterr().out
+    assert "same rows" in text.splitlines()[0]
+    assert "| Left rows | 400,000 |" in text and "| Right rows | 400,000 |" in text
+    assert "| Key | event_id |" in text
+
+
+def test_diff_markdown_changes_and_opt_in_values(state, tmp_path, capsys):
+    left = """select 'item1' id, 'old|tag' as "tag|name" union all select 'item2', 'gone'"""
+    right = """select 'item1' id, 'new|tag' as "tag|name" union all select 'item3', 'a' union all select 'item4', 'b'"""
+    args = ["diff", "--dsn", ":memory:", "--left", left, "--right", right, "--key", "id", "--format", "markdown"]
+    assert main(args) == 0
+    text = capsys.readouterr().out
+    assert "2 added, 1 removed, 1 changed" in text.splitlines()[0]
+    assert r"tag\|name" in text
+    assert all(value not in text for value in ("old", "new", "item", "gone"))
+
+    path = tmp_path / "diff.md"
+    assert main([*args, "--values", "1", "-o", str(path)]) == 0
+    assert capsys.readouterr().out.strip() == f"Wrote {path}"
+    report = path.read_text(encoding="utf-8")
+    assert r"| item1 | tag\|name | old\|tag | new\|tag |" in report
+    assert "gone" not in report
+
+
+def test_diff_markdown_column_mismatch(state, capsys):
+    assert main(["diff", "--dsn", ":memory:", "--left", 'select 1 id, 2 as "a|b"', "--right", "select 1 id",
+                 "--key", "id", "--format", "markdown"]) == 0
+    text = capsys.readouterr().out
+    assert "column sets differ" in text.splitlines()[0]
+    assert r"a\|b" in text
+
+
+def test_diff_receipt_and_json(state, tmp_path, capsys):
+    args = ["diff", "--dsn", ":memory:", "--left", "select 1 id", "--right", "select 1 id", "--key", "id"]
+    assert main(args) == 0
+    assert capsys.readouterr().out.startswith("# Gulliver receipt")
+    path = tmp_path / "receipt.md"
+    assert main([*args, "--format", "receipt", "-o", str(path), "--json"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["identical"] is True
+    assert result["receipt_id"] in path.read_text(encoding="utf-8")
+
+
 def test_diff_unknown_column_refused(settings, capsys):
     r = features.diff(settings, "users", "select user_id, country, signup_date from users", ["user_id"],
                       columns=["country", "nosuch"])

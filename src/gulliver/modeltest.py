@@ -166,8 +166,17 @@ def read_fixture_file(path: str, name: str | None = None) -> Fixture:
     if table is None:
         raise FixtureError(f"{path}: '{name or p.stem}' is not a usable table name",
                            "Name the table explicitly: --given table_name=path.csv")
-    with open(p, "rb") as fh:
-        raw = fh.read(MAX_FIXTURE_BYTES + 1)
+    try:
+        if p.is_dir():
+            raise FixtureError(f"Fixture path is a directory: {path}", "Give the path to a CSV file.")
+        with open(p, "rb") as fh:
+            raw = fh.read(MAX_FIXTURE_BYTES + 1)
+    except FileNotFoundError as exc:
+        raise FixtureError(f"Fixture file not found: {path}", "Check the fixture path and try again.") from exc
+    except IsADirectoryError as exc:
+        raise FixtureError(f"Fixture path is a directory: {path}", "Give the path to a CSV file.") from exc
+    except OSError as exc:
+        raise FixtureError(f"Cannot read fixture file: {path}", "Check the file permissions and try again.") from exc
     if len(raw) > MAX_FIXTURE_BYTES:
         raise FixtureError(f"{path}: larger than {MAX_FIXTURE_BYTES // 1_000_000} MB; a unit test fixture should "
                            "be small")

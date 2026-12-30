@@ -8,7 +8,7 @@ import json
 import duckdb
 import pytest
 
-from gulliver import core, fixer
+from gulliver import core, fixer, verify
 from gulliver.cli import main
 from gulliver.fixer import fix, rewrite, safe_date_type
 from gulliver.mcp_server import build_server
@@ -339,6 +339,36 @@ def test_year_rewrite_keeps_the_rows_on_infinity_where_it_is_still_offered():
         out = rewrite(sql, "duckdb", table_info=typed("TIMESTAMP"))
         assert [c["guarantee"] for c in out["changes"] if c["rule"] == "GV005"] == ["same"], sql
         assert sorted(con.execute(sql).fetchall()) == sorted(con.execute(out["fixed_sql"]).fetchall()), sql
+
+
+def test_distinct_inside_in_and_exists_is_removed():
+    cases = [
+        "select count(*) from users where id in (select distinct user_id from events)",
+        "select count(*) from users where id not in (select distinct user_id from events)",
+        "select * from users where exists (select distinct user_id from events)",
+    ]
+    for sql in cases:
+        out = rewrite(sql, "duckdb")
+        assert out["same_result"] is True, sql
+        assert "DISTINCT" not in flat(out["fixed_sql"]).upper(), sql
+        assert [(c["rule"], c["guarantee"]) for c in out["changes"]] == [("GV034", "same")], sql
+        # --verify agrees on generated data.
+        verified = verify.verify_rewrite(sql, "duckdb", "safe", cases=30)
+        change = next(c for c in verified["changes"] if c["rule"] == "GV034")
+        tested = change["verified_on_generated_data"]
+        assert tested.get("counterexamples", 0) == 0 and not verified.get("dropped"), sql
+
+
+@pytest.mark.parametrize("sub", [
+    "select distinct user_id from events limit 10",
+    "select distinct user_id from events offset 5",
+    "select distinct on (user_id) user_id from events",
+])
+def test_distinct_in_is_kept_when_it_changes_the_rows(sub):
+    for sql in (f"select * from users where id in ({sub})", f"select * from users where exists ({sub})"):
+        out = rewrite(sql, "duckdb")
+        assert "GV034" not in [c["rule"] for c in out["changes"]], sql
+        assert "DISTINCT" in flat(out["fixed_sql"]).upper(), sql
 
 
 def test_not_in_projecting_an_outer_column_is_left_alone():

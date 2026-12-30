@@ -16,6 +16,7 @@ htmlcov/
 *.duckdb
 *.duckdb.wal
 gulliver.toml
+!examples/*/gulliver.toml
 
 .DS_Store
 .idea/

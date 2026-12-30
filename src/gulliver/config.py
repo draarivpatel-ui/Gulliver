@@ -232,10 +232,23 @@ def connection_from_dsn(dsn: str, name: str = "default") -> Connection:
     snowflake://ACCOUNT?warehouse=WH&database=DB&schema=PUBLIC&user=ME
     clickhouse://user@host:8123/db?secure=true  (password via CLICKHOUSE_PASSWORD)
     sqlite:///app.db (from the current folder)   sqlite:////abs/path/app.db   path/to/app.sqlite
+    motherduck://my_db   motherduck:my_db   (token via motherduck_token)
     """
     dsn = dsn.strip()
     if dsn in ("", ":memory:", "duckdb://:memory:", "duckdb://"):
         return Connection(name, "duckdb", {"path": ":memory:"})
+    if dsn.lower().startswith("motherduck:"):
+        parsed = urlparse(dsn)
+        db = unquote((parsed.hostname or "") + parsed.path).lstrip("/")
+        query = {k: v[-1] for k, v in parse_qs(parsed.query).items()}
+        token = query.pop("motherduck_token", None) or query.pop("token", None)
+        if parsed.username and not token:
+            token = unquote(parsed.username)
+        params = {"path": f"md:{db}", **query}
+        if token:
+            # Kept as a secret parameter: public_dict() hides it, and it is never part of the path.
+            params["motherduck_token"] = token
+        return Connection(name, "duckdb", params)
     if "://" not in dsn:
         return Connection(name, "sqlite" if is_sqlite_file(dsn) else "duckdb", {"path": dsn})
     parsed = urlparse(dsn)
