@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.10.0 - 2026-12-30
+
+### Added
+- **OpenTelemetry for receipts**, off by default: `pip install "gulliver-mcp[otel]"` and `[telemetry] enabled = true` send one span for each receipt to your own collector, through the standard `OTEL_EXPORTER_OTLP_*` variables. SQL text stays out unless `sql_text = true`, and a collector that is down never holds a query up. Thanks to @draarivpatel-ui! (#327, #485)
+
+### Fixed
+- `verify-answer` measures the effect of a join on a column that can be empty, instead of leaving it out. Thanks to @draarivpatel-ui! (#521)
+
 ## 0.9.0 - 2026-12-30
 
 Most of this release was made by contributors. Thank you @mbogdanov, @SuNeK9, @polatoglucem, @sanda-tt, @neilangelomartinez, @wakashegepromax and @draarivpatel-ui!
