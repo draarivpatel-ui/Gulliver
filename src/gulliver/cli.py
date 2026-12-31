@@ -392,6 +392,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--family", choices=["scale", "migration", "dbt", "all"], default="scale",
                    help="scale (GV, default), migration (GM), dbt (GP) or all")
 
+    p = sub.add_parser("lsp", help="Language server over stdio: scale lint diagnostics in your editor")
+    p.add_argument("--dialect", default=None, choices=sorted(DIALECTS),
+                   help="SQL dialect for open buffers (default: duckdb or [lint] dialect)")
+
     p = sub.add_parser("fix", help="Rewrite SQL to be cheaper, and say if the rows stay exactly the same")
     p.add_argument("sql", nargs="*", help="SQL text, '-' to read stdin, or .sql files and folders with --check/--write")
     p.add_argument("-f", "--file", help="Read the SQL from a file, or '-' for stdin")
@@ -701,6 +705,16 @@ def _main(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
                 except ConfigError:
                     dialect = "duckdb"
             return _emit(core.lint_sql(_read_sql(args), dialect), args.json)
+
+        if args.command == "lsp":
+            from .lsp import run_lsp
+
+            if args.dialect:
+                return run_lsp(args.dialect)
+            from .lint_files import load_lint_config
+
+            cfg = load_lint_config()
+            return run_lsp(cfg.dialect or "duckdb")
 
         if args.command == "fix":
             from .fixer import fix

@@ -34,6 +34,14 @@ An open-source MCP server and CLI that gives AI agents a dress rehearsal for SQL
 
 <p align="center">Works with <b>Claude Code</b>, <b>Codex</b>, <b>Cursor</b>, <b>Gemini CLI</b>, Claude Desktop, VS Code, Windsurf and any MCP client, on <b>DuckDB</b>, <b>Postgres</b>, <b>SQLite</b>, <b>ClickHouse</b>, <b>BigQuery</b> and <b>Snowflake</b>.</p>
 
+### New in 0.10.0
+
+- **OpenTelemetry, if you want it**: every receipt becomes a span in the monitoring you already have. Off by default, and
+  the SQL text stays out unless you ask for it.
+- **`verify-answer` measures joins on columns that can be empty**, which drop rows without a word.
+
+Both made by @draarivpatel-ui. Thank you!
+
 ### New in 0.9.0
 
 Made with seven contributors. Thank you!
@@ -438,7 +446,7 @@ Credentials never go in the config: Gulliver uses each engine's own environment 
 - **Engine-side caps** where they exist: BigQuery `maximum_bytes_billed`, Snowflake and Postgres statement timeouts,
   a DuckDB interrupt timer.
 - **Local state only.** Receipts, the spend ledger and approvals live in `./.gulliver/` as JSON, hash-chained so
-  `gulliver audit verify` can detect edits. No telemetry.
+  `gulliver audit verify` can detect edits. Nothing is sent to us; OpenTelemetry to your own collector is off by default.
 
 The threat model is in [SECURITY.md](https://github.com/laaielichter/Gulliver/blob/main/SECURITY.md); the full
 list of what the gate refuses is in
@@ -922,6 +930,7 @@ gulliver lint models/ --format sarif -o gulliver.sarif  # GitHub Code Scanning; 
 gulliver lint models/ --fail-on warn                    # exit 2 on warnings too (default: errors)
 gulliver fix --check models/ -c warehouse               # exit 2 when a same-rows rewrite exists
 gulliver fix --write models/ -c warehouse               # apply only same-rows rewrites, in place
+gulliver lsp                                            # findings and same-rows quick fixes in VS Code, Neovim and Helix
 gulliver rules [--format text|markdown|json]            # every rule with its severity and autofix
 ```
 
@@ -1159,7 +1168,8 @@ Global flags: `--dsn`, `--config`, `-c NAME`,
 
 **Does Gulliver send my data or my SQL anywhere?**
 No. It runs on your machine and only talks to the databases you configure. Receipts, the spend ledger and
-approvals are JSON files in `./.gulliver/`. There is no telemetry.
+approvals are JSON files in `./.gulliver/`. There is no telemetry to us.
+Only if you turn on OpenTelemetry does it send its receipts to the collector you name.
 
 **Do I need a warehouse to try it?**
 No. `gulliver demo` builds a DuckDB database with 5 million events in seconds, and `gulliver lint` works without

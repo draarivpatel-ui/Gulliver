@@ -2,7 +2,7 @@
 
 Gulliver is a local tool. It does not collect, send or sell any data about you or your databases.
 
-- **No telemetry.** Gulliver has no analytics, tracking or usage reporting.
+- **No telemetry to us.** Gulliver has no analytics, tracking or usage reporting. OpenTelemetry is off by default; if you turn it on, receipts go to the collector you name, and nowhere else.
 - **Your SQL and your data stay with you.** Gulliver runs on your machine and only connects to the databases you
   configure (DuckDB, Postgres, BigQuery, Snowflake). Query results go back to the agent or terminal that asked
   for them, with secrets masked and personal data flagged.

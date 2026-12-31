@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.10.0 - 2026-12-30
+
+### Added
+- **OpenTelemetry for receipts**, off by default: `pip install "gulliver-mcp[otel]"` and `[telemetry] enabled = true` send one span for each receipt to your own collector, through the standard `OTEL_EXPORTER_OTLP_*` variables. SQL text stays out unless `sql_text = true`, and a collector that is down never holds a query up. Thanks to @draarivpatel-ui! (#327, #485)
+- **Lint in your editor:** `gulliver lsp` is a language server for VS Code, Neovim and Helix. It shows findings while you type and offers a quick fix when the rows stay exactly the same. See [the guide](docs/features/lint-ci.md#editor-diagnostics-and-quick-fixes-gulliver-lsp). Thanks to @SuNeK9! (#519, #520)
+- `python bench/gate_accuracy.py` measures what the gate stops: 70 queries, no account and no model call. It blocks all 20 dangerous queries and none of the 30 good ones; the 20 expensive ones are let through, 11 of them with a warning. Thanks to @SuNeK9! (#518)
+
+### Fixed
+- `gulliver diff --columns` could call two results identical when values had moved between keys. The key now always counts. Thanks to @draarivpatel-ui! (#522)
+- `verify-answer` measures the effect of a join on a column that can be empty, instead of leaving it out. Thanks to @draarivpatel-ui! (#521)
+
 ## 0.9.0 - 2026-12-30
 
 Most of this release was made by contributors. Thank you @mbogdanov, @SuNeK9, @polatoglucem, @sanda-tt, @neilangelomartinez, @wakashegepromax and @draarivpatel-ui!

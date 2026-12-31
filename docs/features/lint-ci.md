@@ -25,6 +25,8 @@ gulliver rules [--json]                                 # every rule: id, name, 
 
 gulliver fix --check models/                            # exit 2 when a same-rows rewrite exists
 gulliver fix --write models/ -c warehouse               # apply same-rows rewrites in place, nothing else
+
+gulliver lsp                                             # editor diagnostics and same-rows quick fixes
 ```
 
 `gulliver lint` with one SQL string (or `-f file.sql`, or stdin) works exactly as before. A value that
@@ -39,6 +41,86 @@ and exits 1, so create the report folder first (`mkdir -p reports`). This holds 
 
 Exit codes: `0` nothing at or above `fail_on`, `2` at least one finding fails the check (or, for
 `fix --check`, a rewrite is available), `1` a path or the config is wrong.
+
+## Editor diagnostics and quick fixes (`gulliver lsp`)
+
+Put `gulliver` on your editor's `PATH`. If you have a `gulliver.toml`, start the editor from its directory.
+The editor starts `gulliver lsp` over stdin/stdout. It checks the buffer when you open, change or save it
+using the same rules, inline ignores and `[lint]` settings as `gulliver lint FILE`. Each diagnostic links
+to its rule. To use PostgreSQL in place of the configured dialect (default `duckdb`), pass `lsp --dialect postgres`.
+The server needs no database connection or model call.
+
+For local files, Gulliver checks the unsaved buffer using the file's path. In a dbt project,
+`{{ this }}` uses the model name and the renderer can find project variables and macros.
+
+### Try a quick fix
+
+Open a `.sql` file and put the cursor on `distinct` in this query.
+
+```sql
+select id from users where id in (select distinct user_id from events);
+```
+
+Open your editor's code actions and choose **Fix GV034 in this statement (same rows)**.
+The editor removes the redundant `DISTINCT` because duplicates in the subquery cannot affect membership.
+Review the edit in the buffer and save when ready.
+
+Gulliver answers `textDocument/codeAction` with a `quickfix` only when the file linter can verify the
+same rows and place the edits exactly. It groups edits verified together for one statement. A rewrite
+that would remove a comment, change a Jinja expression, or require an unknown column type stays manual.
+
+If the editor supports `workspace.workspaceEdit.documentChanges` and sends document versions,
+each quick fix targets the version Gulliver checked. The editor can reject the edit if you have
+typed since then. Otherwise the server returns `changes`, which carries no version. In that case,
+request a fresh quick fix after changing the buffer.
+
+### VS Code
+
+Install [Generic LSP Client (v2)](https://marketplace.visualstudio.com/items?itemName=zsol.vscode-glspc)
+and add these settings to `settings.json`. Reload the window and use **Quick Fix** (`Ctrl+.` or `Cmd+.`).
+
+```json
+{
+  "glspc.server.command": "gulliver",
+  "glspc.server.commandArguments": ["lsp"],
+  "glspc.server.languageId": ["sql"]
+}
+```
+
+### Neovim 0.11+
+
+Add this to `init.lua`, restart Neovim and press `gra` in normal mode for code actions.
+
+```lua
+vim.lsp.config('gulliver', {
+  cmd = { 'gulliver', 'lsp' },
+  filetypes = { 'sql' },
+  root_markers = { 'gulliver.toml', '.git' },
+})
+vim.lsp.enable('gulliver')
+```
+
+### Helix
+
+Add this to `.helix/languages.toml` in the project. If you already use a SQL language server, keep
+its name in `language-servers` alongside `"gulliver"`. Reopen the file and press `Space a` for code actions.
+
+```toml
+[language-server.gulliver]
+command = "gulliver"
+args = ["lsp"]
+
+[[language]]
+name = "sql"
+language-servers = ["gulliver"]
+```
+
+### Local timings
+
+On Windows with Python 3.14 and Gulliver 0.9.0, the 1,000-line buffer in `tests/test_lsp.py`
+produced 2,000 diagnostics in 1.53 s (median of three warm runs). On a code action request, Gulliver
+checks only statements touching the selected lines. The GV034 example took 11 ms on its own and
+45 ms after 999 other statements (medians of five runs each). Timings exclude the editor and transport.
 
 ## Example
 
