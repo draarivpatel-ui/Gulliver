@@ -879,6 +879,8 @@ Every `gulliver_run` preview is checked before the agent or the receipt on disk 
 - **Untrusted envelope.** The result has `untrusted: true`. Text that reads like instructions to an AI ("ignore
   previous instructions", `gulliver_*` tool names, hidden Unicode, base64) is listed in `injection` and
   `data_warnings`.
+- **Repeated column names.** A preview row has one value per name. When `select a.id, b.id` returns two columns
+  called `id`, the preview holds the last one and `data_warnings` says so.
 - **Output size.** Long cells are cut (`max_cell_chars`, default 1,000) and a preview over `max_output_chars`
   (default 50,000) keeps fewer rows plus a `column_summary`, so one wide result does not fill the context.
 
