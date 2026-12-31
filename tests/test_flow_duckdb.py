@@ -131,6 +131,20 @@ def test_needs_rehearsal_when_scan_is_big(demo_db, state):
     assert core.run(settings, GOOD)["status"] == "ok"
 
 
+def test_repeated_column_names_are_named_in_a_warning(settings):
+    join = " from (select 1 id) a left join (select 2 id) b on a.id = b.id"
+    res = core.run(settings, "select a.id, b.id" + join)
+    assert res["status"] == "warn"
+    assert res["preview"] == [{"id": None}]   # the 1 of a.id is not in it
+    assert "named id;" in res["data_warnings"][0] and "alias" in res["data_warnings"][0]
+    receipt = core.get_receipt(settings, res["receipt_id"], fmt="json")["receipt"]
+    assert receipt["data_warnings"] == res["data_warnings"]
+
+    named = core.run(settings, "select a.id, b.id as other_id" + join)
+    assert named["status"] == "ok" and named["preview"] == [{"id": 1, "other_id": None}]
+    assert core.run(settings, "select 1 id, 2 id where false")["status"] == "ok"   # no row, nothing is hidden
+
+
 def test_preview_is_capped(settings):
     res = core.run(settings, "select event_id from events limit 1000", max_rows=5000)
     assert res["status"] == "ok"

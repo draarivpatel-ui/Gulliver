@@ -842,6 +842,12 @@ def _run(settings: Settings, sql: str, connection: str | None, max_rows: int | N
         pre["predicted_vs_actual"] = comparison
     # the result guard masks, flags and trims the preview before the agent or the receipt sees it
     guarded = guard.guard_preview(settings, conn, res.columns, res.preview, pre)
+    # a preview row is keyed by name: of two columns called id only the last value is in it
+    repeated = [guarded["columns"][i] for i, c in enumerate(res.columns) if c in res.columns[i + 1:]]
+    if repeated and res.preview:
+        guarded.setdefault("data_warnings", []).append(
+            f"More than one result column is named {', '.join(dict.fromkeys(repeated))}; the preview shows only the "
+            "last one. Give each its own alias to see all values.")
     result = finish("warn" if guarded.get("data_warnings") else "ok",
                     guard.run_next_step(guarded, "Done. Show the human the receipt (gulliver_receipt) if they want "
                                                  "proof."),
