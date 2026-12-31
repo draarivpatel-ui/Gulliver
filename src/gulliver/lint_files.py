@@ -794,19 +794,25 @@ def _place_fix(result: FileResult, rendered: Rendered, lines: _Lines, chunk: Chu
 
 def lint_file(file: Path, dialect: str = "duckdb", config: LintConfig | None = None,
               metadata: Metadata | None = None, with_fixes: bool = True,
-              warn_unused_ignores: bool | None = None, compiled: str | os.PathLike[str] | None = None) -> FileResult:
+              warn_unused_ignores: bool | None = None, compiled: str | os.PathLike[str] | None = None,
+              *, line_range: tuple[int, int] | None = None, source: str | None = None) -> FileResult:
+    """Lint the file or its unsaved source, keeping the file's model name and project context.
+
+    Optionally limit statement checks to those touching a range of source lines (1-based, inclusive).
+    """
     config = config or LintConfig()
     unused_flag = config.warn_unused_ignores if warn_unused_ignores is None else warn_unused_ignores
     result = FileResult(display_path(file), file)
-    try:
-        # newline="": keep \r\n so edits and the written file keep the original line endings
-        with open(file, encoding="utf-8", newline="") as fh:
-            source = fh.read()
-    except (OSError, UnicodeDecodeError) as exc:
-        result.findings.append(FileFinding(result.path, "GV900", config.severity.get("GV900", "error"),
-                                           f"Could not read the file: {exc}", "Save it as UTF-8 text.",
-                                           1, 1, 1, 1, 0, ""))
-        return result
+    if source is None:
+        try:
+            # newline="": keep \r\n so edits and the written file keep the original line endings
+            with open(file, encoding="utf-8", newline="") as fh:
+                source = fh.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            result.findings.append(FileFinding(result.path, "GV900", config.severity.get("GV900", "error"),
+                                               f"Could not read the file: {exc}", "Save it as UTF-8 text.",
+                                               1, 1, 1, 1, 0, ""))
+            return result
     if source.startswith("\ufeff"):  # a UTF-8 BOM (Windows editors): not SQL; fix --write puts it back
         result.bom = True
         source = source[1:]
@@ -843,6 +849,14 @@ def lint_file(file: Path, dialect: str = "duckdb", config: LintConfig | None = N
         add("GV900", "warn", f"{reason} Nothing in this file was checked.", SYNTAX_ERROR_NEXT_STEP,
             len(rendered.text), len(rendered.text), 0)
         chunks = []
+    # An editor can request fixes for just one selection. Keep the whole file's tokens for ignore
+    # comments and the original statement numbers and source positions for diagnostics and edits.
+    all_chunks = chunks
+    if line_range is not None:
+        first, last = line_range
+        chunks = [c for c in chunks if lines.line_col(rendered.to_source(c.start))[0] <= last
+                  and lines.line_col(rendered.to_source(c.end, end=True))[0] >= first]
+        unused_flag = False  # a directive may be used outside the selection
     statement_lines: dict[int, int] = {}
     for chunk in chunks:
         result.statements += 1
@@ -894,7 +908,7 @@ def lint_file(file: Path, dialect: str = "duckdb", config: LintConfig | None = N
             add(m.rule, m.severity, m.message, m.fix, c.start, c.tokens[0].end + 1, m.statement)
 
     code_spans = sorted((rendered.to_source(t.start), rendered.to_source(t.end + 1, end=True))
-                        for chunk in chunks for t in chunk.tokens)
+                        for chunk in all_chunks for t in chunk.tokens)
     directives = parse_directives(lines, code_spans)
     kept, ignored = _apply_ignores(found, directives, lines, statement_lines)
     # Fixes only for findings that survived [lint] disable and the ignore comments.
