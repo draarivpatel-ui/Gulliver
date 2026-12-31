@@ -30,6 +30,9 @@ def bucket_sql(engine: Engine, query: str, key: list[str], columns: list[str], b
     """Count and hash-sum per bucket. `within=(parent_modulus, parent_buckets)` limits the scan to rows of
     those coarser buckets, so a second, finer pass (buckets = parent_modulus * k) can zoom in."""
     key_hash = engine.md5_int(row_text(engine, key))
+    # A bucket can hold many keys. Keep each value with its key even when --columns omits it,
+    # or swapping two amounts in the same bucket leaves the sum unchanged.
+    row_columns = columns + [k for k in key if k.lower() not in columns]
     where = ""
     if within:
         parent, values = within
@@ -37,7 +40,7 @@ def bucket_sql(engine: Engine, query: str, key: list[str], columns: list[str], b
     return (
         f"SELECT gv_bucket, COUNT(*) AS gv_n, SUM(gv_h) AS gv_hsum FROM ("
         f"SELECT MOD({key_hash}, {int(buckets)}) AS gv_bucket, "
-        f"{engine.md5_int(row_text(engine, columns))} AS gv_h FROM ({query}) AS gv_q{where}"
+        f"{engine.md5_int(row_text(engine, row_columns))} AS gv_h FROM ({query}) AS gv_q{where}"
         f") AS gv_b GROUP BY gv_bucket"
     )
 
