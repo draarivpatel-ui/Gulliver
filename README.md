@@ -930,6 +930,7 @@ gulliver lint models/ --format sarif -o gulliver.sarif  # GitHub Code Scanning; 
 gulliver lint models/ --fail-on warn                    # exit 2 on warnings too (default: errors)
 gulliver fix --check models/ -c warehouse               # exit 2 when a same-rows rewrite exists
 gulliver fix --write models/ -c warehouse               # apply only same-rows rewrites, in place
+gulliver lsp                                            # findings and same-rows quick fixes in VS Code, Neovim and Helix
 gulliver rules [--format text|markdown|json]            # every rule with its severity and autofix
 ```
 
